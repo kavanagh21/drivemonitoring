@@ -4,7 +4,8 @@ Field probe for DAB single-frequency networks: measures the relative timing and
 level of each transmitter from raw IQ, using the TII codes. See `DESIGN.md` for
 the plan and the method.
 
-Only the offline analysis and a synthetic signal generator exist so far.
+The offline analysis, a synthetic signal generator and the recorder exist so far.
+Nothing has been run on a receiver.
 
 ## Try it
 
@@ -29,10 +30,25 @@ python -m sfnprobe analyse capture.cs16 --format cs16 --fs 3000000
 
 The receiver command lines above are untested.
 
+Record a simulated session, then summarise it:
+
+```
+python -m sfnprobe network mux.json          # check a network definition
+python -m sfnprobe record --source synth --network mux.json --gps sim --seconds 10
+python -m sfnprobe session sessions/<name>
+```
+
+On the Pi (untested): `python -m sfnprobe record --source rtlsdr --network mux.json --gps gpsd`
+
 ## Layout
 
 - `sfnprobe/dab.py` mode I constants, phase reference symbol, TII codes
 - `sfnprobe/synth.py` synthetic network with known delays
 - `sfnprobe/iqfile.py` cu8 and cs16 files, resampling
 - `sfnprobe/analyse.py` sync, impulse response, per-transmitter delay and level
-- `tests/` recovery of known delays
+- `sfnprobe/network.py` network definitions and the Band III channel table
+- `sfnprobe/sources.py` synthetic, file, RTL-SDR and Airspy sources
+- `sfnprobe/gps.py` gpsd client and simulated drive
+- `sfnprobe/recorder.py` session recording with live metrics
+- `sfnprobe/session.py` reading a session back
+- `tests/` recovery of known delays; simulated recording sessions

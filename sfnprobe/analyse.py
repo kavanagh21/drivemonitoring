@@ -97,7 +97,8 @@ def _block_energy(xn: np.ndarray) -> np.ndarray:
     return (np.abs(xn) ** 2).reshape(4, 8, dab.N_COMBS, 2).sum(axis=(0, 3))
 
 
-def _detect_codes(e: np.ndarray, noise: float, nframes: int, sigmas: float):
+def _detect_codes(e: np.ndarray, noise: float, nframes: int, sigmas: float,
+                  expected=()):
     """TII codes present, from block energies averaged over nframes null symbols."""
     mu = 8 * noise
     sd = noise * np.sqrt(8 / nframes)
@@ -113,16 +114,19 @@ def _detect_codes(e: np.ndarray, noise: float, nframes: int, sigmas: float):
         p = dab.PATTERN_INDEX[tuple(1 if b in blocks else 0 for b in range(8))]
         found[c] = (p, float(col[order[:4]].sum()))
     # weak cases: an SFN normally shares one pattern, so look on the other
-    # combs for the patterns already seen, using the four blocks together
-    for p in {v[0] for v in found.values()}:
+    # combs for the patterns already seen, and for any codes the caller
+    # expects, using the four blocks together
+    seen = {v[0] for v in found.values()}
+    candidates = [(c, p) for p in sorted(seen) for c in range(dab.N_COMBS)]
+    candidates += [(int(c), int(p)) for c, p in expected]
+    for c, p in candidates:
+        if c in found:
+            continue
         mask = np.array(dab.TII_PATTERNS[p], dtype=bool)
-        for c in range(dab.N_COMBS):
-            if c in found:
-                continue
-            col = e[:, c] - mu
-            if col[mask].sum() / (2 * sd) > sigmas and \
-                    col[mask].mean() > 3 * max(col[~mask].mean(), sd / 2):
-                found[c] = (p, float(col[mask].sum()))
+        col = e[:, c] - mu
+        if col[mask].sum() / (2 * sd) > sigmas and \
+                col[mask].mean() > 3 * max(col[~mask].mean(), sd / 2):
+            found[c] = (p, float(col[mask].sum()))
     if not found:
         return []
     top = max(v[1] for v in found.values())
@@ -153,7 +157,10 @@ def _extract(xn: np.ndarray, comb: int, pattern: int):
 
 
 def analyse(x: np.ndarray, clipped: float | None = None, max_int_cfo: int = 4,
-            sigmas: float = 5.0, max_frames: int | None = None) -> dict:
+            sigmas: float = 5.0, max_frames: int | None = None,
+            expected=()) -> dict:
+    """Analyse a capture. `expected` is an optional list of (comb, pattern)
+    codes to look for at lower signal levels; other codes are still reported."""
     x = np.asarray(x, dtype=np.complex64)
     x = x - x.mean()
     f_frac = _frac_cfo(x)
@@ -228,7 +235,8 @@ def analyse(x: np.ndarray, clipped: float | None = None, max_int_cfo: int = 4,
         if not ids:
             continue
         e = np.mean([_block_energy(nulls[i]) for i in ids], axis=0)
-        codes = _detect_codes(e, float(np.mean([noise_bins[i] for i in ids])), len(ids), sigmas)
+        codes = _detect_codes(e, float(np.mean([noise_bins[i] for i in ids])), len(ids), sigmas,
+                              expected)
         score = sum(c[2] for c in codes)
         if score > best[0]:
             best = (score, par, codes)

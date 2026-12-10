@@ -1,7 +1,7 @@
 # DAB SFN field probe: design
 
-Status: planning. The analysis core exists and is tested against synthetic
-signals only. Nothing has run on a receiver yet.
+Status: the analysis core and the recorder exist and are tested against
+synthetic signals and a simulated GPS only. Nothing has run on a receiver yet.
 
 ## Purpose
 
@@ -45,30 +45,67 @@ timing against GPS, which would need a receiver with timestamped samples.
 5. **Fixed manual gain**, recorded in the session metadata, so levels are
    comparable along a drive.
 
-## Session layout (proposed)
+## TII codes and network definitions
+
+A TII code is two numbers: the pattern (main identifier, 0 to 69) and the comb
+(sub identifier, 0 to 23). ODR-DabMod calls them `pattern` and `comb`; most
+transmitter equipment and receivers call them main ID and sub ID. Network
+files accept either pair of names.
+
+The network this is being built for uses GatesAir transmitters, not ODR-DabMod.
+
+Codes do not need to be known in advance. Every capture is searched for all
+24 combs and 70 patterns, and whatever is found is reported.
+
+A network definition (`sfnprobe/network.py`, a JSON file) is optional and adds:
+
+- names, so results read "Site A" and unlisted codes stand out;
+- positions and configured offsets, which the offset solver needs;
+- a list of expected codes, which are then found at lower signal levels.
+
+Several definitions can be kept and one chosen per session. A copy is stored
+in the session, and because the raw IQ is kept, a session can be reprocessed
+later against a corrected definition.
+
+Restriction: transmitters in one network must have different combs. Any mix
+of patterns works. Two transmitters on the same comb cannot be separated yet.
+
+## Session layout
 
 ```
 sessions/2026-12-14T093012Z/
-  session.json        receiver, sample rate, format, frequency, gain, antenna, software version
-  iq/000000.cu8 ...   one-minute segments, raw receiver samples
-  index.jsonl         sample number <-> monotonic time, one line per buffer
-  gps.jsonl           raw gpsd reports with monotonic time
+  session.json        receiver, network definition, mode, note, start and end, counts
+  iq/000000.cu8 ...   raw receiver samples, one-minute segments (.cs16 for Airspy)
+  index.jsonl         per stored buffer: stream sample number, clock, file, offset
+  gps.jsonl           every fix with the same monotonic clock
   metrics.jsonl       one analysis result per second
-  events.jsonl        user markers, dropped-sample warnings, mode changes
+  events.jsonl        markers, missing samples, overruns, disk warnings
 ```
+
+Sample numbers count every sample delivered since the session started, stored
+or not, so burst recordings keep their place in time. `sfnprobe/session.py`
+reads a session back and gives the position for any sample.
 
 ## Recorder service
 
-- Receiver thread fills a ring buffer; a writer thread drains it to disk.
-  Nothing else is allowed to block the receiver thread.
-- Dropped samples are detected from the sample count against wall-clock time
-  and from jumps in the DAB frame position, and logged as events.
-- Segment files are closed and synced each minute so a power cut loses little.
-- Starts on boot as a systemd service. Refuses to start a session without
-  enough free disk.
-- Modes: drive (continuous), burst, parked (a labelled static capture).
-- Developed against the file and synthetic sources and `gpsfake` before any
-  hardware is attached.
+Implemented in `sfnprobe/recorder.py`, with sources in `sfnprobe/sources.py`
+and positions in `sfnprobe/gps.py`.
+
+- A reader thread takes buffers from the receiver and passes them on; a writer
+  thread stores them; a metrics thread analyses the latest 0.6 s once a second
+  and skips a turn if it is still busy. Nothing blocks the reader.
+- Missing samples are detected from the sample count against the clock, using
+  the smallest shortfall over a second so that a late buffer is not mistaken
+  for a lost one. Detection from jumps in the DAB frame position is not done yet.
+- Segments are synced to disk when closed. Refuses to start without free disk
+  and stops itself when space runs low.
+- Modes: drive (continuous), burst (N seconds in every M), parked. Parked is
+  only a label so far.
+- Sources: synthetic, file replay, RTL-SDR through `rtl_sdr`, Airspy through
+  `airspy_rx`. The last two are untested.
+- Positions: gpsd client (tested against a stand-in server only) and a
+  simulated drive.
+- Not done: systemd unit, start on boot, distance-triggered bursts.
 
 ## Phone page
 
@@ -129,7 +166,7 @@ configured delay offset.
 ## Build order
 
 1. Analysis core and synthetic signals. **Done, simulation only.**
-2. Recorder service.
+2. Recorder service. **Done, simulated receiver and GPS only.**
 3. Phone page.
 4. Offset solver and maps.
 5. MER and FIC BER; main-channel BER and audio.
@@ -145,6 +182,11 @@ configured delay offset.
   no false codes, delay error 7 ns RMS and 30 ns at worst.
 - Two transmitters arriving 0.05 us apart at equal power are separated.
 
+- Recorder: simulated sessions in drive and burst modes, 8-bit and 12-bit,
+  with segment rotation, replay of a recorded file, and position lookup.
+  A live analysis of 0.6 s took 0.1 s on a desktop-class machine; the Pi 4
+  figure is unknown.
+
 All of that is against signals this project generated itself, with one path per
 transmitter and an ideal receiver. It shows the method and the arithmetic are
 right. It does not show performance on air. Real figures will be worse because
@@ -152,12 +194,15 @@ of reflections closer than about 1 us to the direct path, receiver phase noise
 and movement.
 
 **Next check that needs no receiver:** a few seconds of IQ written to a file by
-ODR-DabMod with TII on. That tests against an independent modulator.
+ODR-DabMod with TII on, run offline purely as a test signal generator. That
+tests the analysis against an independent modulator. It says nothing about the
+GatesAir transmitters; only an on-air capture does that.
 
 ## Open questions
 
-- Are the four transmitters on the new or the old TII variant, and which
-  pattern and combs do they use?
+- Do the GatesAir transmitters send TII exactly as the standard describes?
+  Expected, but unconfirmed until the first on-air capture. The analysis
+  recognises both known forms and reports which it saw.
 - Is the default continuous recording, or bursts?
 - One ensemble on one frequency for the first version?
 - Where the repository lives.
