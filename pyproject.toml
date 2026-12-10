@@ -1,0 +1,9 @@
+[project]
+name = "sfnprobe"
+version = "0.1.0"
+description = "DAB single-frequency-network field probe"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
