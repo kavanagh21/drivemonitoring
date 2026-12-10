@@ -68,7 +68,7 @@ class Recorder:
         self.track = []                      # every measurement that has a position
         self._gain_changed = threading.Event()
         self._counts = {"received": 0, "stored": 0, "overruns": 0, "missing_events": 0,
-                        "metrics": 0, "metrics_skipped": 0}
+                        "measurements": 0, "measurements_skipped": 0}
 
     # ---- public --------------------------------------------------------
 
@@ -299,7 +299,7 @@ class Recorder:
                     self._event("metrics_error", error=repr(exc))
                 if self._metrics_due.is_set() and not self._stop.is_set():
                     # a period went by while analysing: skip it, stay current
-                    self._counts["metrics_skipped"] += 1
+                    self._counts["measurements_skipped"] += 1
                     self._metrics_due.clear()
             if self._stop.is_set() and self._reader_done.is_set() and not self._metrics_due.is_set():
                 break
@@ -333,5 +333,5 @@ class Recorder:
         self.latest_metrics = rec
         if "lat" in rec:
             self.track.append(rec)
-        self._counts["metrics"] += 1
+        self._counts["measurements"] += 1
         self._log("metrics", rec)

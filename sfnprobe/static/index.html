@@ -182,7 +182,13 @@
 </section>
 
 <section id="sessions">
-  <div class="card"><h2>Recorded sessions</h2><div id="sessList" class="list"></div></div>
+  <div class="card">
+    <h2>Recorded sessions</h2>
+    <label for="solveNet">Work out transmitter timing against</label>
+    <select id="solveNet"></select>
+    <div class="dim" style="font-size:12px;margin:6px 0 4px">Tap a session to solve its transmitter timing.</div>
+    <div id="sessList" class="list"></div>
+  </div>
 </section>
 
 </main>
@@ -356,11 +362,31 @@ $('delNet').onclick = async () => { if (!editing || !confirm('Delete this networ
   await api('/api/networks/' + editing, undefined, 'DELETE'); $('editor').style.display = 'none'; loadNetworks(); };
 
 // ---- sessions -----------------------------------------------------------
+async function showTiming(item) {
+  const box = item.querySelector('.timing');
+  box.innerHTML = '<div class="dim">Working…</div>';
+  try {
+    const r = await api('/api/solve?session=' + encodeURIComponent(item.dataset.name) + '&network=' + encodeURIComponent($('solveNet').value));
+    if (!r.ok) { box.innerHTML = '<div class="warn">' + esc(r.reason) + '</div>'; return; }
+    const f = v => (v >= 0 ? '+' : '') + v.toFixed(2);
+    const notes = r.not_tied_to_reference.map(n => n + ' was never measured alongside the others').concat(
+      r.never_measured.map(n => n + ' was not measured'), r.unknown_codes.map(c => 'Received a code not in the network: ' + c[1] + ' / ' + c[0]));
+    box.innerHTML = '<table><thead><tr><th>Site</th><th class="num">Offset, µs</th><th class="num">Intended</th><th class="num">Error, µs</th><th class="num">Used</th></tr></thead><tbody>' +
+      r.transmitters.map(t => '<tr><td>' + esc(t.name) + '</td><td class="num">' + (t.reference ? 'reference' : f(t.offset_us)) + '</td><td class="num">' +
+        f(t.configured_us) + '</td><td class="num"><b>' + (t.reference ? '–' : f(t.error_us)) + '</b></td><td class="num">' + (t.measurements - t.rejected) + '</td></tr>').join('') +
+      '</tbody></table><div class="dim" style="font-size:12px;margin-top:6px">Against ' + esc(r.network) + ', from ' + r.positions + ' positions; ' + r.rejected + ' of ' + r.measurements +
+      ' measurements set aside as reflections or slips. Positive means later than ' + esc(r.reference) + '. Error is offset minus intended.</div>' +
+      (r.few_positions ? ['Too few positions to rely on'] : []).concat(notes).map(n => '<div class="warn" style="font-size:13px">' + esc(n) + '</div>').join('');
+  } catch (e) { box.innerHTML = '<div class="bad">' + esc(e.message) + '</div>'; }
+}
 async function loadSessions() {
-  const list = await api('/api/sessions');
-  $('sessList').innerHTML = list.length ? list.map(s => '<div class="item"><b>' + esc(s.name) + '</b><div class="dim">' + esc(s.mode) +
+  const list = await api('/api/sessions'), nets = await api('/api/networks'), keep = $('solveNet').value;
+  $('solveNet').innerHTML = '<option value="">The network each was recorded with</option>' + nets.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name) + '</option>').join('');
+  $('solveNet').value = keep;
+  $('sessList').innerHTML = list.length ? list.map(s => '<div class="item" data-name="' + esc(s.name) + '"><b>' + esc(s.name) + '</b><div class="dim">' + esc(s.mode) +
     ' · ' + fmtTime(s.seconds) + ' stored' + (s.network ? ' · ' + esc(s.network) : '') + (s.ended ? '' : ' · in progress, or not closed cleanly') +
-    '</div>' + (s.note ? '<div>' + esc(s.note) + '</div>' : '') + '</div>').join('') : '<div class="dim">None yet</div>';
+    '</div>' + (s.note ? '<div>' + esc(s.note) + '</div>' : '') + '<div class="timing"></div></div>').join('') : '<div class="dim">None yet</div>';
+  $('sessList').querySelectorAll('.item').forEach(d => d.onclick = () => showTiming(d));
 }
 
 // ---- map ----------------------------------------------------------------

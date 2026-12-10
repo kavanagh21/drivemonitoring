@@ -182,16 +182,41 @@ Things found while building it:
   second carrier of each pair. Both forms are recognised automatically.
 - welle.io also estimates a TII delay, but only in whole samples (0.49 us).
 
-## Offset solver (not written)
+## Offset solver
 
-Each position gives measured delay differences between transmitter pairs. The
-expected difference from geometry is known from the GPS fix and a table of
-transmitter sites. Residuals from many positions are solved together for one
-offset per transmitter, with a robust fit so reflections drop out. The geometry
-also settles the 20.8 us ambiguity where the impulse response cannot.
+Implemented in `sfnprobe/solver.py`.
 
-Needs a site table: latitude, longitude, antenna height, TII comb and pattern,
-configured delay offset.
+At a position, each transmitter's arrival time is its emission offset plus its
+distance divided by the speed of light. Arrival times are measured relative to
+one transmitter at that position, and the difference in distance is known from
+the GPS fix and the site positions, so each position yields differences between
+emission offsets. All positions are solved together for one offset per
+transmitter, relative to a reference site.
+
+- Distances use WGS84 coordinates. Heights are above local ground and terrain
+  is ignored, which matters by nanoseconds except right beside a mast.
+- Positions are interpolated between GPS fixes to the middle of each analysed
+  window, not taken from the last fix.
+- The fit is robust (per-pair medians to start, then Tukey biweight), so
+  reflections and wrongly settled 20.8 us ambiguities are set aside, and counted.
+- Reports, per site: offset, the offset the network definition intends, the
+  difference, how many measurements were used and rejected, and their spread.
+- Flags sites never measured alongside the others, codes received that are not
+  in the network, and results from too few positions.
+- Input is either the live measurements (fast) or a fresh analysis of the
+  stored samples (`--reprocess`: longer windows, closer spacing, and a
+  corrected network definition can be applied).
+- Available as `python -m sfnprobe solve` and by tapping a session on the
+  Sessions tab, where a different saved network can be chosen to solve against.
+
+The quoted statistical error is small and misleading on its own. It does not
+include errors in site positions, or reflections that bias every measurement
+of a site the same way. A site position wrong by 30 m shifts results by up to
+0.1 us.
+
+Not done: maps of timing residuals, delay spread and energy outside the guard
+interval; using the geometry to settle the 20.8 us ambiguity where the impulse
+response could not.
 
 ## Later analysis
 
@@ -208,7 +233,7 @@ configured delay offset.
 1. Analysis core and synthetic signals. **Done, simulation only.**
 2. Recorder service. **Done, simulated receiver and GPS only.**
 3. Phone page. **Done, simulated receiver and GPS only.**
-4. Offset solver and maps.
+4. Offset solver and maps. **Solver and level maps done, simulation only.** Residual, delay-spread and guard-interval maps not done.
 5. MER and FIC BER; main-channel BER and audio.
 6. Airspy support in the recorder (the analysis already accepts 3 MS/s, 12-bit).
 
@@ -226,6 +251,11 @@ configured delay offset.
   with segment rotation, replay of a recorded file, and position lookup.
   A live analysis of 0.6 s took 0.1 s on a desktop-class machine; the Pi 4
   figure is unknown.
+
+- Offset solver: simulated drives of about 500 positions with 5% reflections
+  and 3% ambiguity slips recover four sites' offsets to within 0.03 us; with
+  40% reflections, within 0.04 us. End to end from generated IQ at six stops
+  with true geometry: within 0.1 us.
 
 All of that is against signals this project generated itself, with one path per
 transmitter and an ideal receiver. It shows the method and the arithmetic are

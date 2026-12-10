@@ -17,10 +17,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-from . import network, tiles
+from . import network, solver, tiles
 from .gps import GpsdClient, SimGps
 from .recorder import Recorder
-from .session import _jsonl
+from .session import Session, _jsonl
 from .sources import AirspySource, FileSource, RtlSdrSource, SynthSource
 from .synth import Tx
 
@@ -282,6 +282,27 @@ class App:
                 "markers": [{"lat": e["lat"], "lon": e["lon"], "text": e.get("text", "")}
                             for e in events if e.get("kind") == "marker" and "lat" in e]}
 
+    def solve(self, session: str, net_id: str = "") -> dict:
+        """Transmitter timing offsets from a stored session's live measurements."""
+        if not re.fullmatch(r"[0-9A-Za-z-]+", session):
+            raise BadRequest("bad session name")
+        path = os.path.join(self.out_root, session)
+        if not os.path.exists(os.path.join(path, "session.json")):
+            raise BadRequest("no such session")
+        s = Session(path)
+        if net_id:
+            self.network(net_id)
+            net = network.load(self._net_path(net_id))
+        elif s.info.get("network"):
+            net = network.from_dict(s.info["network"])
+        else:
+            raise BadRequest("this session was recorded without a network; choose one to solve against")
+        if not s.gps:
+            raise BadRequest("this session has no GPS fixes")
+        result = solver.solve(solver.from_metrics(s), net)
+        result["network"] = net.name
+        return result
+
     # ---- stored map tiles -------------------------------------------------
 
     def _tile_plan(self, body: dict):
@@ -385,6 +406,9 @@ def make_handler(app: App):
                 if method == "GET" and path == "/api/track":
                     query = dict(q.split("=", 1) for q in self.path.partition("?")[2].split("&") if "=" in q)
                     return self._json(app.track(unquote(query.get("session", "current"))))
+                if method == "GET" and path == "/api/solve":
+                    query = dict(q.split("=", 1) for q in self.path.partition("?")[2].split("&") if "=" in q)
+                    return self._json(app.solve(unquote(query.get("session", "")), unquote(query.get("network", ""))))
                 if method == "GET" and path == "/api/tiles":
                     return self._json(app.tile_status())
                 if method == "GET" and path.startswith("/static/vendor/"):

@@ -8,6 +8,7 @@
     python -m sfnprobe record --source rtlsdr --network mux.json --gps gpsd
     python -m sfnprobe session sessions/2026-12-14T093012Z
     python -m sfnprobe serve --source synth --gps sim
+    python -m sfnprobe solve sessions/2026-12-14T093012Z --reprocess
 """
 from __future__ import annotations
 
@@ -164,6 +165,15 @@ def main() -> None:
     v = sub.add_parser("session", help="summarise a recorded session")
     v.add_argument("path")
 
+    o = sub.add_parser("solve", help="solve transmitter timing offsets from a session")
+    o.add_argument("path")
+    o.add_argument("--network", help="network definition to use in place of the one recorded")
+    o.add_argument("--reference", help="site name to measure the others against")
+    o.add_argument("--reprocess", action="store_true", help="measure again from the stored samples")
+    o.add_argument("--period", type=float, default=1.0, help="seconds between measurements when reprocessing")
+    o.add_argument("--window", type=float, default=1.0, help="seconds analysed per measurement when reprocessing")
+    o.add_argument("--json", action="store_true")
+
     w = sub.add_parser("serve", help="run the phone page")
     w.add_argument("--source", choices=["synth", "file", "rtlsdr", "airspy"], required=True)
     w.add_argument("--file", help="capture to replay with --source file")
@@ -183,6 +193,18 @@ def main() -> None:
         return
     if args.cmd == "session":
         _session(args.path)
+        return
+    if args.cmd == "solve":
+        from . import solver
+        from .session import Session
+        s = Session(args.path)
+        net = network.load(args.network) if args.network else \
+            (network.from_dict(s.info["network"]) if s.info.get("network") else None)
+        if net is None:
+            raise SystemExit("this session has no network definition; give one with --network")
+        m = solver.from_iq(s, args.period, args.window, net.codes) if args.reprocess else solver.from_metrics(s)
+        result = solver.solve(m, net, reference=args.reference)
+        print(json.dumps(result, indent=1, default=float) if args.json else solver.report(result))
         return
     if args.cmd == "serve":
         from .web import App, serve

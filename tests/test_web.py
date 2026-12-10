@@ -184,3 +184,23 @@ def test_stored_map_tiles(tmp_path):
     with pytest.raises(Exception, match="no site positions"):
         app.save_network({"name": "Bare", "channel": "12B", "transmitters": [{"name": "A", "pattern": 1, "comb": 1}]})
         app.tile_plan({"network": "bare"})
+
+
+def test_solving_a_session_from_the_page(site):
+    assert site("/api/solve?session=..%2Fx")[0] == 400
+    assert site("/api/solve?session=2020-01-01T000000Z")[0] == 400
+    site("/api/networks", NET)
+    site("/api/networks", {"name": "Placed", "channel": "12B", "transmitters": [
+        {"name": n, "pattern": 11, "comb": c, "lat": 52.4 + 0.03 * c, "lon": -1.9 + 0.02 * c}
+        for n, c in (("Alpha", 1), ("Bravo", 2), ("Charlie", 3), ("Delta", 4))]})
+    site("/api/start", {"mode": "drive"})                         # recorded with no network
+    wait_for(site, lambda s: s["measurements"] >= 3 and s.get("fix"))
+    site("/api/stop", {})
+    name = site("/api/sessions")[1][0]["name"]
+    code, err = site("/api/solve?session=" + name)
+    assert code == 400 and "without a network" in err["error"]
+    code, r = site("/api/solve?session=" + name + "&network=placed")
+    assert code == 200 and r["ok"] and r["network"] == "Placed"
+    assert {t["name"] for t in r["transmitters"]} == {"Alpha", "Bravo", "Charlie", "Delta"}
+    code, r = site("/api/solve?session=" + name + "&network=test-mux")   # only one site has a position
+    assert code == 200 and not r["ok"] and "positions" in r["reason"]
