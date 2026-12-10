@@ -212,7 +212,7 @@ function render(st) {
   const m = rec ? st.metrics : null, has = m && m.level_dbfs != null;
   $('level').textContent = has ? m.level_dbfs.toFixed(1) : '–';
   $('snr').textContent = has ? m.snr_db.toFixed(0) : '–';
-  $('cfo').textContent = has ? m.cfo_hz.toFixed(0) : '–';
+  $('cfo').textContent = has ? String(Math.round(m.cfo_hz) || 0) : '–';
   $('levelBar').style.width = has ? Math.max(0, Math.min(100, (m.level_dbfs + 60) / 60 * 100)) + '%' : '0';
   const clip = has && m.clipped_fraction > 0.001;
   $('levelBar').style.background = clip ? 'var(--bad)' : 'var(--ok)';
