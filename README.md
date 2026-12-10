@@ -4,7 +4,7 @@ Field probe for DAB single-frequency networks: measures the relative timing and
 level of each transmitter from raw IQ, using the TII codes. See `DESIGN.md` for
 the plan and the method.
 
-The offline analysis, a synthetic signal generator and the recorder exist so far.
+The offline analysis, a synthetic signal generator, the recorder and the phone page exist so far.
 Nothing has been run on a receiver.
 
 ## Try it
@@ -40,6 +40,15 @@ python -m sfnprobe session sessions/<name>
 
 On the Pi (untested): `python -m sfnprobe record --source rtlsdr --network mux.json --gps gpsd`
 
+The phone page, against a simulated receiver:
+
+```
+python -m sfnprobe serve --source synth --gps sim      # then open http://localhost:8080
+```
+
+On the Pi (untested): `python -m sfnprobe serve --source rtlsdr --gps gpsd`, then join the
+Pi's hotspot and open `http://10.42.0.1:8080` (the usual address of a NetworkManager hotspot).
+
 ## Layout
 
 - `sfnprobe/dab.py` mode I constants, phase reference symbol, TII codes
@@ -51,4 +60,5 @@ On the Pi (untested): `python -m sfnprobe record --source rtlsdr --network mux.j
 - `sfnprobe/gps.py` gpsd client and simulated drive
 - `sfnprobe/recorder.py` session recording with live metrics
 - `sfnprobe/session.py` reading a session back
+- `sfnprobe/web.py`, `sfnprobe/static/` the phone page
 - `tests/` recovery of known delays; simulated recording sessions

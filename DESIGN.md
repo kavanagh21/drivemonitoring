@@ -1,6 +1,6 @@
 # DAB SFN field probe: design
 
-Status: the analysis core and the recorder exist and are tested against
+Status: the analysis core, the recorder and the phone page exist and are tested against
 synthetic signals and a simulated GPS only. Nothing has run on a receiver yet.
 
 ## Purpose
@@ -109,9 +109,22 @@ and positions in `sfnprobe/gps.py`.
 
 ## Phone page
 
-Start and stop, mode, site note, marker button. Live: GPS fix and speed, level,
-clipping, transmitters seen with delay and level, impulse response plot, free
-disk, dropped-sample count.
+Implemented in `sfnprobe/web.py` and `sfnprobe/static/index.html`. Standard
+library only, one self-contained page with nothing fetched from the internet,
+so it works on the Pi's own hotspot. No login.
+
+- **Live:** recorded time, disk free and hours remaining, GPS fix and speed,
+  level, SNR, clipping warning, transmitters with delay and level, impulse
+  response plot with the guard interval marked, faults.
+- **Session controls:** network, mode, gain, burst timing, note, antenna,
+  start, stop, markers. Preview runs the receiver and the measurements without
+  writing anything, for checking signal and gain before a drive.
+- **Networks:** create, edit and delete network definitions, with the checks
+  described above. Fields are labelled main ID and sub ID.
+- **Sessions:** list of what has been recorded.
+
+Not done: downloading or deleting sessions from the page, a map, changing gain
+while recording.
 
 ## How timing is measured
 
@@ -167,7 +180,7 @@ configured delay offset.
 
 1. Analysis core and synthetic signals. **Done, simulation only.**
 2. Recorder service. **Done, simulated receiver and GPS only.**
-3. Phone page.
+3. Phone page. **Done, simulated receiver and GPS only.**
 4. Offset solver and maps.
 5. MER and FIC BER; main-channel BER and audio.
 6. Airspy support in the recorder (the analysis already accepts 3 MS/s, 12-bit).

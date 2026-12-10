@@ -45,8 +45,8 @@ class Recorder:
                  burst: tuple[float, float] = (1.0, 5.0), segment_seconds: float = 60.0,
                  metrics_period: float = 1.0, metrics_window: float = 0.6,
                  note: str = "", antenna: str = "", min_free_bytes: float = 2e9):
-        if mode not in ("drive", "burst", "parked"):
-            raise ValueError("mode must be drive, burst or parked")
+        if mode not in ("drive", "burst", "parked", "preview"):
+            raise ValueError("mode must be drive, burst, parked or preview")
         self.source, self.gps, self.network = source, gps, network
         self.mode, self.burst = mode, burst
         self.segment_samples = int(segment_seconds * source.fs)
@@ -64,27 +64,31 @@ class Recorder:
         self._ring_samples = 0
         self._metrics_due = threading.Event()
         self._reader_done = threading.Event()
+        self.recent_events = collections.deque(maxlen=20)
         self._counts = {"received": 0, "stored": 0, "overruns": 0, "missing_events": 0,
                         "metrics": 0, "metrics_skipped": 0}
 
     # ---- public --------------------------------------------------------
 
-    def start(self) -> str:
+    def start(self) -> str | None:
+        """Begin. Preview mode measures without writing anything to disk."""
         os.makedirs(self.out_root, exist_ok=True)
-        free = shutil.disk_usage(self.out_root).free
-        if free < self.min_free:
-            raise RuntimeError(f"only {free / 1e9:.1f} GB free; refusing to start")
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
-        self.path = os.path.join(self.out_root, stamp)
-        n = 1
-        while os.path.exists(self.path):
-            n += 1
-            self.path = os.path.join(self.out_root, f"{stamp}-{n}")
-        os.makedirs(os.path.join(self.path, "iq"))
-        self._files = {name: open(os.path.join(self.path, name + ".jsonl"), "w")
-                       for name in ("index", "gps", "metrics", "events")}
+        self._files = {}
         self._started = _utc()
-        self._write_session()
+        if self.mode != "preview":
+            free = shutil.disk_usage(self.out_root).free
+            if free < self.min_free:
+                raise RuntimeError(f"only {free / 1e9:.1f} GB free; refusing to start")
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+            self.path = os.path.join(self.out_root, stamp)
+            n = 1
+            while os.path.exists(self.path):
+                n += 1
+                self.path = os.path.join(self.out_root, f"{stamp}-{n}")
+            os.makedirs(os.path.join(self.path, "iq"))
+            self._files = {name: open(os.path.join(self.path, name + ".jsonl"), "w")
+                           for name in ("index", "gps", "metrics", "events")}
+            self._write_session()
         self.state = "recording"
         self._threads = [threading.Thread(target=self._read_loop, name="reader", daemon=True),
                          threading.Thread(target=self._write_loop, name="writer", daemon=True),
@@ -125,12 +129,17 @@ class Recorder:
         fs = self.source.fs
         return {"state": self.state, "mode": self.mode, "path": self.path,
                 "seconds": counts["received"] / fs, "stored_seconds": counts["stored"] / fs,
-                "free_bytes": shutil.disk_usage(self.out_root).free if self.path else None,
-                **counts, "fix": self.latest_fix, "metrics": self.latest_metrics}
+                "started": getattr(self, "_started", None),
+                "network": self.network.name if self.network else None,
+                "source": self.source.kind, "bytes_per_second": 2 * fs * np.dtype(self.source.dtype).itemsize,
+                **counts, "fix": self.latest_fix, "metrics": self.latest_metrics,
+                "events": list(self.recent_events)}
 
     # ---- internals -----------------------------------------------------
 
     def _write_session(self, ended: str | None = None) -> None:
+        if self.path is None:
+            return
         info = {"version": VERSION, "started": self._started, "ended": ended,
                 "mode": self.mode, "burst_seconds": list(self.burst) if self.mode == "burst" else None,
                 "note": self.note, "antenna": self.antenna, "host": platform.node(),
@@ -144,13 +153,16 @@ class Recorder:
 
     def _log(self, name: str, record: dict) -> None:
         with self._lock:
-            f = self._files[name]
-            f.write(json.dumps(record, default=float) + "\n")
-            f.flush()
+            f = self._files.get(name)
+            if f:
+                f.write(json.dumps(record, default=float) + "\n")
+                f.flush()
 
     def _event(self, kind: str, **data) -> None:
-        self._log("events", {"kind": kind, "mono": time.monotonic(), "utc": _utc(),
-                             "sample": self._counts["received"], **data})
+        record = {"kind": kind, "mono": time.monotonic(), "utc": _utc(),
+                  "sample": self._counts["received"], **data}
+        self.recent_events.append(record)
+        self._log("events", record)
 
     def _read_loop(self) -> None:
         src, fs = self.source, self.source.fs
@@ -225,7 +237,7 @@ class Recorder:
                 break
             n, now, raw = item
             ns = len(raw) // 2
-            if self.mode == "burst" and n % period >= on:
+            if self.mode == "preview" or (self.mode == "burst" and n % period >= on):
                 continue
             if seg is None or seg_count >= self.segment_samples or \
                     (self.mode == "burst" and n != expect):

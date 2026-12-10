@@ -7,3 +7,9 @@ dependencies = ["numpy", "scipy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["sfnprobe*"]
+
+[tool.setuptools.package-data]
+sfnprobe = ["static/*"]

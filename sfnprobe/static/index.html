@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SFN probe</title>
+<style>
+  :root { --bg:#10151c; --card:#1a222d; --line:#2c3848; --text:#e8edf3; --dim:#93a1b3;
+          --ok:#4cc38a; --warn:#f2b84b; --bad:#ef6a6a; --accent:#5aa9f5; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:10px; padding:12px 14px; position:sticky; top:0;
+           background:var(--bg); border-bottom:1px solid var(--line); z-index:2; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  .pill { padding:4px 10px; border-radius:999px; font-size:13px; font-weight:600; background:var(--line); }
+  .pill.rec { background:var(--bad); color:#fff; } .pill.prev { background:var(--accent); color:#04121f; }
+  nav { display:flex; border-bottom:1px solid var(--line); }
+  nav button { flex:1; background:none; border:0; color:var(--dim); padding:12px 4px; font-size:15px;
+               border-bottom:3px solid transparent; }
+  nav button.on { color:var(--text); border-bottom-color:var(--accent); }
+  main { padding:12px; max-width:760px; margin:0 auto; }
+  section { display:none; } section.on { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 8px; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .stat b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .stat span { font-size:12px; color:var(--dim); }
+  .warn { color:var(--warn); } .bad { color:var(--bad); } .ok { color:var(--ok); } .dim { color:var(--dim); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th { text-align:left; font-size:12px; color:var(--dim); font-weight:500; padding:4px 6px; }
+  td { padding:7px 6px; border-top:1px solid var(--line); }
+  td.num, th.num { text-align:right; }
+  .meter { height:10px; background:var(--line); border-radius:5px; overflow:hidden; margin-top:6px; }
+  .meter i { display:block; height:100%; background:var(--ok); }
+  canvas { width:100%; height:180px; display:block; }
+  label { display:block; font-size:13px; color:var(--dim); margin:10px 0 4px; }
+  input, select { width:100%; padding:11px 10px; font-size:16px; border-radius:8px; border:1px solid var(--line);
+                  background:#0c1117; color:var(--text); }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  button.act { width:100%; padding:14px; font-size:17px; font-weight:600; border:0; border-radius:10px;
+               background:var(--accent); color:#04121f; margin-top:12px; }
+  button.act.stop { background:var(--bad); color:#fff; } button.act.ghost { background:var(--line); color:var(--text); }
+  button.small { padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:none; color:var(--text); font-size:14px; }
+  .tx { border:1px solid var(--line); border-radius:8px; padding:8px 10px 12px; margin-top:10px; }
+  .msg { margin-top:10px; font-size:14px; } .list div.item { padding:10px 0; border-top:1px solid var(--line); }
+  .list div.item:first-child { border-top:0; }
+</style>
+</head>
+<body>
+<header><h1>SFN probe</h1><span id="pill" class="pill">idle</span></header>
+<nav>
+  <button data-tab="live" class="on">Live</button>
+  <button data-tab="networks">Networks</button>
+  <button data-tab="sessions">Sessions</button>
+</nav>
+<main>
+
+<section id="live" class="on">
+  <div class="card">
+    <div class="grid">
+      <div class="stat"><b id="elapsed">–</b><span>recorded</span></div>
+      <div class="stat"><b id="disk">–</b><span id="diskLabel">disk free</span></div>
+      <div class="stat"><b id="gps">–</b><span id="gpsLabel">GPS</span></div>
+    </div>
+    <div id="faults" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>Signal</h2>
+    <div class="grid">
+      <div class="stat"><b id="level">–</b><span>level, dBFS</span></div>
+      <div class="stat"><b id="snr">–</b><span>SNR, dB</span></div>
+      <div class="stat"><b id="cfo">–</b><span>offset, Hz</span></div>
+    </div>
+    <div class="meter"><i id="levelBar" style="width:0"></i></div>
+    <div id="clip" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>Transmitters</h2>
+    <table><thead><tr><th>Site</th><th>Main / sub</th><th class="num">Delay, µs</th><th class="num">Level, dB</th></tr></thead>
+    <tbody id="txs"><tr><td colspan="4" class="dim">Nothing measured yet</td></tr></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>Impulse response</h2>
+    <canvas id="cir" width="720" height="360"></canvas>
+    <div class="dim" style="font-size:12px">Shaded band: guard interval (246 µs) from the earliest arrival.</div>
+  </div>
+
+  <div class="card" id="controls">
+    <h2>Session</h2>
+    <label for="net">Network</label>
+    <select id="net"></select>
+    <div class="row">
+      <div><label for="mode">Mode</label>
+        <select id="mode"><option value="drive">Drive (continuous)</option><option value="burst">Bursts</option><option value="parked">Parked</option></select></div>
+      <div><label for="gain">Gain, dB</label><input id="gain" type="number" value="20" step="0.1" inputmode="decimal"></div>
+    </div>
+    <div class="row" id="burstRow" style="display:none">
+      <div><label for="bOn">Record for, s</label><input id="bOn" type="number" value="1" step="0.1" inputmode="decimal"></div>
+      <div><label for="bPer">In every, s</label><input id="bPer" type="number" value="5" step="0.1" inputmode="decimal"></div>
+    </div>
+    <label for="note">Note</label><input id="note" placeholder="Route, weather, anything useful later">
+    <label for="antenna">Antenna</label><input id="antenna" placeholder="Roof whip">
+    <button class="act" id="startBtn">Start recording</button>
+    <button class="act ghost" id="previewBtn">Preview without recording</button>
+  </div>
+  <div class="card" id="running" style="display:none">
+    <h2>Recording</h2>
+    <div class="row"><input id="markText" placeholder="Marker text"><button class="small" id="markBtn" style="flex:0 0 auto">Add marker</button></div>
+    <button class="act stop" id="stopBtn">Stop</button>
+  </div>
+  <div id="liveMsg" class="msg bad"></div>
+</section>
+
+<section id="networks">
+  <div class="card">
+    <h2>Saved networks</h2>
+    <div id="netList" class="list"></div>
+    <button class="act ghost" id="newNet">New network</button>
+  </div>
+  <div class="card" id="editor" style="display:none">
+    <h2 id="editTitle">Network</h2>
+    <div class="row">
+      <div><label for="nName">Name</label><input id="nName"></div>
+      <div><label for="nChan">Channel</label><select id="nChan"></select></div>
+    </div>
+    <div id="txRows"></div>
+    <button class="small" id="addTx" style="margin-top:10px">Add transmitter</button>
+    <div class="dim" style="font-size:12px;margin-top:8px">Main ID is the TII pattern (0–69), usually the same for every site. Sub ID is the comb (0–23) and must differ between sites. Position and offset are optional here, but the offset solver needs them.</div>
+    <button class="act" id="saveNet">Save network</button>
+    <button class="act ghost" id="delNet">Delete network</button>
+    <div id="netMsg" class="msg"></div>
+  </div>
+</section>
+
+<section id="sessions">
+  <div class="card"><h2>Recorded sessions</h2><div id="sessList" class="list"></div></div>
+</section>
+
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const api = async (path, body, method) => {
+  const r = await fetch(path, body === undefined ? {method: method || 'GET'} :
+    {method: method || 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+};
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtTime = s => { s = Math.floor(s); const h = Math.floor(s/3600), m = Math.floor(s%3600/60);
+  return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(s%60).padStart(2,'0'); };
+const fmtBytes = b => b >= 1e9 ? (b/1e9).toFixed(0) + ' GB' : (b/1e6).toFixed(0) + ' MB';
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === b.dataset.tab));
+  if (b.dataset.tab === 'networks') loadNetworks();
+  if (b.dataset.tab === 'sessions') loadSessions();
+});
+$('mode').onchange = () => $('burstRow').style.display = $('mode').value === 'burst' ? 'flex' : 'none';
+
+// ---- live ---------------------------------------------------------------
+function drawCir(m) {
+  const c = $('cir'), g = c.getContext('2d'), W = c.width, H = c.height;
+  const L = 56, R = 12, T = 12, B = 36, floor = -40;
+  g.clearRect(0, 0, W, H);
+  const txs = (m && m.transmitters) || [];
+  let peaks = ((m && m.cir_peaks) || []).filter(p => p.rel_db > floor);
+  // drop the small side lobes that sit either side of a strong peak
+  peaks = peaks.filter(p => !peaks.some(q => q !== p && Math.abs(q.delay_us - p.delay_us) < 2.5 && q.rel_db > p.rel_db + 20));
+  const all = peaks.map(p => p.delay_us).concat(txs.map(t => t.delay_us));
+  const lo = Math.min(-20, ...all) - 10, first = all.length ? Math.min(...all) : 0;
+  const hi = Math.max(first + 270, ...all) + 10;
+  const x = d => L + (d - lo) / (hi - lo) * (W - L - R), y = db => T + (db / floor) * (H - T - B);
+  g.fillStyle = 'rgba(90,169,245,.12)'; g.fillRect(x(first), T, x(first + 246) - x(first), H - T - B);
+  g.strokeStyle = '#2c3848'; g.fillStyle = '#93a1b3'; g.font = '20px system-ui'; g.lineWidth = 1;
+  for (let db = 0; db >= floor; db -= 10) { g.beginPath(); g.moveTo(L, y(db)); g.lineTo(W - R, y(db)); g.stroke();
+    g.textAlign = 'right'; g.fillText(db, L - 8, y(db) + 7); }
+  const step = (hi - lo) > 400 ? 100 : 50;
+  g.textAlign = 'center';
+  for (let d = Math.ceil(lo / step) * step; d <= hi; d += step) g.fillText(d, x(d), H - 10);
+  g.lineWidth = 4; g.strokeStyle = '#93a1b3';
+  peaks.forEach(p => { g.beginPath(); g.moveTo(x(p.delay_us), y(floor)); g.lineTo(x(p.delay_us), y(Math.min(0, p.rel_db))); g.stroke(); });
+  g.fillStyle = '#4cc38a';
+  txs.forEach(t => { if (t.rel_db < floor) return; g.beginPath(); g.arc(x(t.delay_us), y(Math.min(0, t.rel_db)), 8, 0, 7); g.fill(); });
+}
+
+function render(st) {
+  const rec = st.state === 'recording', prev = rec && st.mode === 'preview';
+  $('pill').textContent = prev ? 'preview' : rec ? st.mode : 'idle';
+  $('pill').className = 'pill' + (prev ? ' prev' : rec ? ' rec' : '');
+  $('controls').style.display = rec && !prev ? 'none' : 'block';
+  $('running').style.display = rec && !prev ? 'block' : 'none';
+  $('previewBtn').textContent = prev ? 'Stop preview' : 'Preview without recording';
+  $('elapsed').textContent = rec && !prev ? fmtTime(st.stored_seconds) : '–';
+  $('disk').textContent = fmtBytes(st.free_bytes);
+  $('diskLabel').textContent = rec && !prev && st.bytes_per_second
+    ? 'free, about ' + (st.free_bytes / st.bytes_per_second / 3600).toFixed(1) + ' h' : 'disk free';
+  const fix = st.fix;
+  $('gps').textContent = fix ? (fix.speed != null ? (fix.speed * 2.237).toFixed(0) + ' mph' : 'fix') : (st.gps === 'none' ? 'off' : 'no fix');
+  $('gps').className = fix ? 'ok' : (st.gps === 'none' ? 'dim' : 'warn');
+  $('gpsLabel').textContent = fix ? fix.lat.toFixed(5) + ', ' + fix.lon.toFixed(5) : 'GPS';
+  const faults = [];
+  if (st.missing_events) faults.push(st.missing_events + ' gap(s) in the samples');
+  if (st.overruns) faults.push(st.overruns + ' buffer(s) lost to slow disk');
+  (st.events || []).filter(e => /error|disk/.test(e.kind)).forEach(e => faults.push(e.kind.replace(/_/g, ' ') + (e.error ? ': ' + e.error : '')));
+  $('faults').innerHTML = faults.map(f => '<div class="bad">' + esc(f) + '</div>').join('');
+  const m = rec ? st.metrics : null, has = m && m.level_dbfs != null;
+  $('level').textContent = has ? m.level_dbfs.toFixed(1) : '–';
+  $('snr').textContent = has ? m.snr_db.toFixed(0) : '–';
+  $('cfo').textContent = has ? m.cfo_hz.toFixed(0) : '–';
+  $('levelBar').style.width = has ? Math.max(0, Math.min(100, (m.level_dbfs + 60) / 60 * 100)) + '%' : '0';
+  const clip = has && m.clipped_fraction > 0.001;
+  $('levelBar').style.background = clip ? 'var(--bad)' : 'var(--ok)';
+  $('clip').innerHTML = clip ? '<span class="bad">Clipping on ' + (m.clipped_fraction * 100).toFixed(1) + '% of samples: reduce gain or add an attenuator</span>'
+    : (m && m.no_signal ? '<span class="warn">No DAB signal found</span>' : '');
+  const txs = (m && m.transmitters) || [];
+  $('txs').innerHTML = txs.length ? txs.map(t => '<tr><td>' + (t.name ? esc(t.name) : '<span class="warn">not in network</span>') +
+    '</td><td>' + t.pattern + ' / ' + t.comb + '</td><td class="num">' + (t.delay_us >= 0 ? '+' : '') + t.delay_us.toFixed(2) +
+    (t.resolved_by === 'tii' ? ' <span class="warn" title="20.8 µs ambiguity not settled">?</span>' : '') +
+    '</td><td class="num">' + t.rel_db.toFixed(1) + '</td></tr>').join('')
+    : '<tr><td colspan="4" class="dim">' + (rec ? 'No transmitters identified' : 'Nothing measured yet') + '</td></tr>';
+  drawCir(m);
+}
+
+async function poll() {
+  try { render(await api('/api/status')); $('liveMsg').textContent = ''; }
+  catch (e) { $('liveMsg').textContent = 'Lost contact with the probe'; }
+}
+const sessionBody = mode => ({mode, network: $('net').value || null, gain: $('gain').value,
+  burst_on: $('bOn').value, burst_period: $('bPer').value, note: $('note').value, antenna: $('antenna').value});
+const act = async fn => { try { await fn(); await poll(); } catch (e) { $('liveMsg').textContent = e.message; } };
+$('startBtn').onclick = () => act(() => api('/api/start', sessionBody($('mode').value)));
+$('previewBtn').onclick = () => act(() => $('pill').textContent === 'preview' ? api('/api/stop', {}) : api('/api/start', sessionBody('preview')));
+$('stopBtn').onclick = () => act(() => api('/api/stop', {}));
+$('markBtn').onclick = () => act(async () => { await api('/api/mark', {text: $('markText').value}); $('markText').value = ''; });
+
+// ---- networks -----------------------------------------------------------
+let editing = null;
+async function fillNetSelect() {
+  const nets = await api('/api/networks'), keep = $('net').value;
+  $('net').innerHTML = '<option value="">None (report whatever is found)</option>' +
+    nets.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name) + '</option>').join('');
+  $('net').value = keep;
+  return nets;
+}
+async function loadNetworks() {
+  const nets = await fillNetSelect();
+  $('netList').innerHTML = nets.length ? nets.map(n => '<div class="item" data-id="' + esc(n.id) + '"><b>' + esc(n.name) +
+    '</b><div class="dim">' + esc(n.channel || 'no channel') + ' · ' + n.transmitters + ' transmitter(s)</div></div>').join('')
+    : '<div class="dim">None saved yet</div>';
+  $('netList').querySelectorAll('.item').forEach(d => d.onclick = async () => edit(await api('/api/networks/' + d.dataset.id)));
+}
+function txRow(t) {
+  const d = document.createElement('div'); d.className = 'tx';
+  const f = (k, label, v, extra) => '<div><label>' + label + '</label><input data-k="' + k + '" value="' + esc(v ?? '') + '" ' + (extra || '') + '></div>';
+  d.innerHTML = '<div class="row">' + f('name', 'Site name', t.name) + '</div><div class="row">' +
+    f('pattern', 'Main ID', t.pattern, 'type="number" inputmode="numeric"') + f('comb', 'Sub ID', t.comb, 'type="number" inputmode="numeric"') +
+    f('offset_us', 'Offset, µs', t.offset_us, 'type="number" step="any" inputmode="decimal"') + '</div><div class="row">' +
+    f('lat', 'Latitude', t.lat, 'type="number" step="any" inputmode="decimal"') + f('lon', 'Longitude', t.lon, 'type="number" step="any" inputmode="decimal"') +
+    f('height_m', 'Height, m', t.height_m, 'type="number" step="any" inputmode="decimal"') +
+    '</div><button class="small" style="margin-top:10px">Remove</button>';
+  d.querySelector('button').onclick = () => d.remove();
+  $('txRows').appendChild(d);
+}
+function edit(net) {
+  editing = net.id || null;
+  $('editor').style.display = 'block';
+  $('editTitle').textContent = editing ? 'Edit network' : 'New network';
+  $('nName').value = net.name || ''; $('nChan').value = net.channel || '12B';
+  $('txRows').innerHTML = ''; (net.transmitters || []).forEach(txRow);
+  $('delNet').style.display = editing ? 'block' : 'none';
+  $('netMsg').innerHTML = (net.warnings || []).map(w => '<div class="warn">' + esc(w) + '</div>').join('');
+  $('editor').scrollIntoView({behavior: 'smooth'});
+}
+$('newNet').onclick = () => edit({transmitters: [{pattern: '', comb: '', offset_us: 0}]});
+$('addTx').onclick = () => { const rows = $('txRows').querySelectorAll('.tx'), last = rows[rows.length - 1];
+  txRow({pattern: last ? last.querySelector('[data-k=pattern]').value : '', offset_us: 0}); };
+$('saveNet').onclick = async () => {
+  const num = (v, int) => v === '' ? null : (int ? parseInt(v, 10) : parseFloat(v));
+  const transmitters = [...$('txRows').querySelectorAll('.tx')].map(d => { const g = k => d.querySelector('[data-k=' + k + ']').value.trim();
+    return {name: g('name'), pattern: num(g('pattern'), true), comb: num(g('comb'), true), lat: num(g('lat')), lon: num(g('lon')),
+            height_m: num(g('height_m')), offset_us: num(g('offset_us')) ?? 0}; });
+  try {
+    const r = await api('/api/networks', {id: editing, name: $('nName').value.trim(), channel: $('nChan').value, transmitters});
+    editing = r.id; $('delNet').style.display = 'block';
+    $('netMsg').innerHTML = '<div class="ok">Saved</div>' + r.warnings.map(w => '<div class="warn">' + esc(w) + '</div>').join('');
+    loadNetworks();
+  } catch (e) { $('netMsg').innerHTML = '<div class="bad">' + esc(e.message) + '</div>'; }
+};
+$('delNet').onclick = async () => { if (!editing || !confirm('Delete this network?')) return;
+  await api('/api/networks/' + editing, undefined, 'DELETE'); $('editor').style.display = 'none'; loadNetworks(); };
+
+// ---- sessions -----------------------------------------------------------
+async function loadSessions() {
+  const list = await api('/api/sessions');
+  $('sessList').innerHTML = list.length ? list.map(s => '<div class="item"><b>' + esc(s.name) + '</b><div class="dim">' + esc(s.mode) +
+    ' · ' + fmtTime(s.seconds) + ' stored' + (s.network ? ' · ' + esc(s.network) : '') + (s.ended ? '' : ' · in progress, or not closed cleanly') +
+    '</div>' + (s.note ? '<div>' + esc(s.note) + '</div>' : '') + '</div>').join('') : '<div class="dim">None yet</div>';
+}
+
+(async () => {
+  const ch = await api('/api/channels');
+  $('nChan').innerHTML = Object.keys(ch).map(c => '<option value="' + c + '">' + c + ' · ' + (ch[c] / 1e6).toFixed(3) + ' MHz</option>').join('');
+  await fillNetSelect(); poll(); setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>

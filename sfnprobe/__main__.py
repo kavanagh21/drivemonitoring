@@ -7,6 +7,7 @@
     python -m sfnprobe record --source synth --gps sim --seconds 10
     python -m sfnprobe record --source rtlsdr --network mux.json --gps gpsd
     python -m sfnprobe session sessions/2026-12-14T093012Z
+    python -m sfnprobe serve --source synth --gps sim
 """
 from __future__ import annotations
 
@@ -163,6 +164,16 @@ def main() -> None:
     v = sub.add_parser("session", help="summarise a recorded session")
     v.add_argument("path")
 
+    w = sub.add_parser("serve", help="run the phone page")
+    w.add_argument("--source", choices=["synth", "file", "rtlsdr", "airspy"], required=True)
+    w.add_argument("--file", help="capture to replay with --source file")
+    w.add_argument("--format", choices=["cu8", "cs16"], default="cu8")
+    w.add_argument("--fs", type=float, default=dab.FS)
+    w.add_argument("--gps", choices=["none", "sim", "gpsd"], default="none")
+    w.add_argument("--out", default="sessions")
+    w.add_argument("--networks", default="networks")
+    w.add_argument("--port", type=int, default=8080)
+
     args = ap.parse_args()
     if args.cmd == "network":
         _network(args.path)
@@ -172,6 +183,18 @@ def main() -> None:
         return
     if args.cmd == "session":
         _session(args.path)
+        return
+    if args.cmd == "serve":
+        from .web import App, serve
+        app = App(args.out, args.networks, source=args.source, gps=args.gps, file=args.file,
+                  fs=args.fs, fmt=args.format)
+        server = serve(app, port=args.port)
+        print(f"phone page on port {args.port}; Ctrl-C to stop")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        app.stop()
         return
     if args.cmd == "analyse":
         x, clipped = iqfile.load(args.path, args.format, args.fs, args.bits,
