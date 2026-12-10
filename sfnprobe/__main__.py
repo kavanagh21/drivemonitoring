@@ -174,6 +174,15 @@ def main() -> None:
     o.add_argument("--window", type=float, default=1.0, help="seconds analysed per measurement when reprocessing")
     o.add_argument("--json", action="store_true")
 
+    m = sub.add_parser("simulate", help="write a simulated drive with known transmitter offsets")
+    m.add_argument("--network", required=True, help="network definition with site positions")
+    m.add_argument("--offset", action="append", default=[], metavar="SITE=US",
+                   help="true timing offset of a site in microseconds; repeat as needed")
+    m.add_argument("--route", required=True, metavar="LAT,LON;LAT,LON;...")
+    m.add_argument("--stops", type=int, default=40)
+    m.add_argument("--echoes", type=float, default=0.0, help="chance of a reflection per site per stop")
+    m.add_argument("--out", default="sessions")
+
     w = sub.add_parser("serve", help="run the phone page")
     w.add_argument("--source", choices=["synth", "file", "rtlsdr", "airspy"], required=True)
     w.add_argument("--file", help="capture to replay with --source file")
@@ -205,6 +214,13 @@ def main() -> None:
         m = solver.from_iq(s, args.period, args.window, net.codes) if args.reprocess else solver.from_metrics(s)
         result = solver.solve(m, net, reference=args.reference)
         print(json.dumps(result, indent=1, default=float) if args.json else solver.report(result))
+        return
+    if args.cmd == "simulate":
+        from .simulate import simulate
+        net = network.load(args.network)
+        offsets = {k.strip(): float(v) for k, v in (item.split("=", 1) for item in args.offset)}
+        route = [tuple(float(v) for v in leg.split(",")) for leg in args.route.split(";")]
+        print("wrote", simulate(args.out, net, offsets, route, stops=args.stops, echo_chance=args.echoes))
         return
     if args.cmd == "serve":
         from .web import App, serve

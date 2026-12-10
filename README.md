@@ -64,4 +64,5 @@ Pi's hotspot and open `http://10.42.0.1:8080` (the usual address of a NetworkMan
 - `sfnprobe/web.py`, `sfnprobe/static/` the phone page (Leaflet is vendored under `static/vendor`)
 - `sfnprobe/tiles.py` map tiles stored on the probe
 - `sfnprobe/solver.py` transmitter timing offsets from a whole drive
+- `sfnprobe/simulate.py` simulated drives with a known answer
 - `tests/` recovery of known delays; simulated recording sessions

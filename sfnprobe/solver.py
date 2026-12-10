@@ -135,7 +135,10 @@ def solve(measurements: list[dict], network, reference: str | None = None,
             return {"ok": False, "reason": f"{reference!r} was not measured in this session"}
         ref = match[0]
     else:
-        ref = max(keys, key=lambda k: counts[k])
+        # the first site listed in the network that was measured, so the
+        # zero is the user's choice and stays put from one drive to the next
+        order = [(s.comb, s.pattern) for s in network.transmitters]
+        ref = next((k for k in order if k in counts), None) or max(keys, key=lambda k: counts[k])
 
     # which transmitters are tied to the reference through shared positions
     linked, grew = {ref}, True

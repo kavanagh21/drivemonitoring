@@ -201,6 +201,12 @@ transmitter, relative to a reference site.
   reflections and wrongly settled 20.8 us ambiguities are set aside, and counted.
 - Reports, per site: offset, the offset the network definition intends, the
   difference, how many measurements were used and rejected, and their spread.
+- The reference is the first site listed in the network that was measured,
+  unless another is named. Only differences between sites are measurable, so
+  the results cannot say which site of a pair is the one that is wrong.
+- `python -m sfnprobe simulate` writes a simulated drive with chosen true
+  offsets as an ordinary session, for exercising the map, the Sessions tab
+  and the solver from samples to answer.
 - Flags sites never measured alongside the others, codes received that are not
   in the network, and results from too few positions.
 - Input is either the live measurements (fast) or a fresh analysis of the
@@ -252,6 +258,8 @@ response could not.
   A live analysis of 0.6 s took 0.1 s on a desktop-class machine; the Pi 4
   figure is unknown.
 
+- Whole chain: a 70-stop simulated drive with offsets of +3.2, -1.5 and +12.0 us
+  put in was solved as +3.21, -1.50 and +12.01 us from the generated samples.
 - Offset solver: simulated drives of about 500 positions with 5% reflections
   and 3% ambiguity slips recover four sites' offsets to within 0.03 us; with
   40% reflections, within 0.04 us. End to end from generated IQ at six stops

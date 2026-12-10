@@ -142,3 +142,19 @@ def test_from_stored_samples(tmp_path):
     got = {t["name"]: t["offset_us"] for t in r["transmitters"]}
     for name, truth in TRUE.items():
         assert abs(got[name] - truth) < 0.1, (name, got[name])
+
+
+def test_simulated_drive_from_samples_to_answer(tmp_path):
+    from sfnprobe.simulate import simulate
+    net = make_network()
+    route = [(52.500, -1.930), (52.512, -1.880), (52.492, -1.840), (52.505, -1.800)]
+    path = simulate(str(tmp_path), net, TRUE, route, stops=14, seed=5)
+    s = Session(path)
+    assert s.info["note"].startswith("SIMULATED") and len(s.metrics) == 14 and len(s.stretches()) == 14
+    live = solver.solve(solver.from_metrics(s), net, reference="Alpha")
+    again = solver.solve(solver.from_iq(s, period_s=1.0, window_s=0.55, expected=net.codes), net, reference="Alpha")
+    for result in (live, again):
+        got = {t["name"]: t["offset_us"] for t in result["transmitters"]}
+        for name, truth in TRUE.items():
+            assert abs(got[name] - truth) < 0.1, (name, got)
+    assert s.position_at(s.metrics[5]["sample"]) is not None
