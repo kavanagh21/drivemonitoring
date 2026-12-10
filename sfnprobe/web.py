@@ -15,10 +15,12 @@ import re
 import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
-from . import network
+from . import network, tiles
 from .gps import GpsdClient, SimGps
 from .recorder import Recorder
+from .session import _jsonl
 from .sources import AirspySource, FileSource, RtlSdrSource, SynthSource
 from .synth import Tx
 
@@ -37,7 +39,8 @@ class BadRequest(Exception):
 class App:
     def __init__(self, out_root: str = "sessions", networks_dir: str = "networks",
                  source: str = "synth", gps: str = "none", file: str | None = None,
-                 fs: float = 2_048_000, fmt: str = "cu8", min_free_bytes: float = 2e9):
+                 fs: float = 2_048_000, fmt: str = "cu8", min_free_bytes: float = 2e9,
+                 tile_dir: str | None = None):
         self.out_root, self.networks_dir = out_root, networks_dir
         self.source_kind, self.gps_kind = source, gps
         self.file, self.fs, self.fmt = file, fs, fmt
@@ -46,6 +49,26 @@ class App:
         self._lock = threading.Lock()
         os.makedirs(out_root, exist_ok=True)
         os.makedirs(networks_dir, exist_ok=True)
+        self.tile_store = tiles.TileStore(tile_dir or os.path.join(networks_dir, "_tiles"))
+        self.tile_job: tiles.Download | None = None
+        self.tile_fetch = tiles.http_fetch
+        self._settings_path = os.path.join(networks_dir, "_settings.json")
+
+    # ---- remembered choices ---------------------------------------------
+
+    def settings(self) -> dict:
+        try:
+            with open(self._settings_path) as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def remember(self, **values) -> None:
+        data = {**self.settings(), **values}
+        with open(self._settings_path + ".tmp", "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(self._settings_path + ".tmp", self._settings_path)
 
     # ---- networks ------------------------------------------------------
 
@@ -57,7 +80,7 @@ class App:
     def networks(self) -> list[dict]:
         out = []
         for name in sorted(os.listdir(self.networks_dir)):
-            if name.endswith(".json"):
+            if name.endswith(".json") and not name.startswith("_"):
                 try:
                     net = network.load(os.path.join(self.networks_dir, name))
                 except (ValueError, TypeError, KeyError):
@@ -113,12 +136,13 @@ class App:
             txs = [Tx(t.comb, t.pattern, 7.0 * i, -3.0 * i) for i, t in enumerate(net.transmitters)] \
                 if net and net.transmitters else \
                 [Tx(1, 11), Tx(2, 11, 23.4, -5), Tx(3, 11, -8.0, -3), Tx(4, 11, 60.0, -12)]
-            return SynthSource(txs, fs=self.fs, fmt=self.fmt)
+            return SynthSource(txs, fs=self.fs, fmt=self.fmt, gain=gain)
         if self.source_kind == "file":
             return FileSource(self.file, fs=self.fs, fmt=self.fmt, realtime=True, loop=True)
         if not freq:
             raise BadRequest("choose a network with a channel first")
-        return RtlSdrSource(freq, gain) if self.source_kind == "rtlsdr" else AirspySource(freq)
+        return RtlSdrSource(freq, gain) if self.source_kind == "rtlsdr" \
+            else AirspySource(freq, linearity_gain=int(gain))
 
     def _gps(self):
         if self.gps_kind == "gpsd":
@@ -155,7 +179,27 @@ class App:
             except RuntimeError as exc:
                 raise BadRequest(str(exc))
             self.recorder = rec
+            self.remember(network=body.get("network") or "", gain=gain, antenna=rec.antenna,
+                          burst_on=burst[0], burst_period=burst[1],
+                          **({} if mode == "preview" else {"mode": mode}))
             return self.status()
+
+    def set_gain(self, body: dict) -> dict:
+        rec = self.recorder
+        if not rec or rec.state != "recording":
+            raise BadRequest("start a preview or a recording first")
+        rng = rec.source.GAIN
+        if not rng:
+            raise BadRequest("this source has no gain control")
+        try:
+            gain = float(body.get("gain"))
+        except (TypeError, ValueError):
+            raise BadRequest("gain must be a number")
+        if not rng["min"] <= gain <= rng["max"]:
+            raise BadRequest(f"gain must be between {rng['min']} and {rng['max']}")
+        rec.set_gain(gain)
+        self.remember(gain=gain)
+        return self.status()
 
     def stop(self) -> dict:
         with self._lock:
@@ -172,8 +216,10 @@ class App:
 
     def status(self) -> dict:
         rec = self.recorder
+        kinds = {"synth": SynthSource, "rtlsdr": RtlSdrSource, "airspy": AirspySource}
         base = {"state": "idle", "source": self.source_kind, "gps": self.gps_kind,
-                "free_bytes": shutil.disk_usage(self.out_root).free}
+                "free_bytes": shutil.disk_usage(self.out_root).free,
+                "gain_range": getattr(kinds.get(self.source_kind), "GAIN", None)}
         if not rec:
             return base
         st = rec.status()
@@ -197,16 +243,117 @@ class App:
         return out
 
 
+    # ---- map ---------------------------------------------------------------
+
+    @staticmethod
+    def _point(m: dict) -> dict:
+        return {"t": m.get("utc"), "lat": m["lat"], "lon": m["lon"], "speed": m.get("speed"),
+                "level": m.get("level_dbfs"), "snr": m.get("snr_db"), "gain": m.get("gain"),
+                "tx": [{"name": t.get("name") or f"{t['pattern']}/{t['comb']}", "known": bool(t.get("name")),
+                        "delay": t["delay_us"], "rel": t["rel_db"], "level": t["level_dbfs"]}
+                       for t in m.get("transmitters", [])]}
+
+    def track(self, session: str) -> dict:
+        """Positioned measurements of the current or a stored session."""
+        rec = self.recorder
+        if session in ("", "current"):
+            metrics = list(rec.track) if rec else []
+            net = rec.network.to_dict() if rec and rec.network else None
+            events = list(rec.recent_events) if rec else []
+            fix = rec.latest_fix if rec and rec.state == "recording" else None
+        else:
+            if not re.fullmatch(r"[0-9A-Za-z-]+", session):
+                raise BadRequest("bad session name")
+            path = os.path.join(self.out_root, session)
+            try:
+                with open(os.path.join(path, "session.json")) as f:
+                    net = json.load(f).get("network")
+            except (OSError, ValueError):
+                raise BadRequest("no such session")
+            metrics = [m for m in _jsonl(os.path.join(path, "metrics.jsonl")) if "lat" in m]
+            events = _jsonl(os.path.join(path, "events.jsonl"))
+            fix = None
+        step = max(1, -(-len(metrics) // 2000))            # at most 2000 points
+        sites = [{"name": t["name"], "lat": t["lat"], "lon": t["lon"],
+                  "pattern": t["pattern"], "comb": t["comb"]}
+                 for t in (net or {}).get("transmitters", []) if t.get("lat") is not None]
+        return {"points": [self._point(m) for m in metrics[::step]], "total": len(metrics),
+                "sites": sites, "fix": fix,
+                "markers": [{"lat": e["lat"], "lon": e["lon"], "text": e.get("text", "")}
+                            for e in events if e.get("kind") == "marker" and "lat" in e]}
+
+    # ---- stored map tiles -------------------------------------------------
+
+    def _tile_plan(self, body: dict):
+        try:
+            zmin, zmax = int(body.get("zoom_min", 8)), int(body.get("zoom_max", 15))
+            margin = float(body.get("margin_km", 10))
+        except (TypeError, ValueError):
+            raise BadRequest("zoom levels and margin must be numbers")
+        if not 0 <= zmin <= zmax <= 19:
+            raise BadRequest("zoom levels must run from low to high, within 0 to 19")
+        if body.get("bbox"):
+            try:
+                south, west, north, east = (float(v) for v in body["bbox"])
+            except (TypeError, ValueError):
+                raise BadRequest("bad area")
+            bbox = (south, west, north, east)
+        elif body.get("network"):
+            self.network(body["network"])
+            net = network.load(self._net_path(body["network"]))
+            points = [(t.lat, t.lon) for t in net.transmitters if t.lat is not None]
+            if not points:
+                raise BadRequest("that network has no site positions to draw an area around")
+            bbox = tiles.bbox_around(points, max(0.0, margin))
+        else:
+            raise BadRequest("choose a network or use the area on screen")
+        return bbox, zmin, zmax, tiles.count_for(bbox, zmin, zmax)
+
+    def tile_plan(self, body: dict) -> dict:
+        bbox, _, _, count = self._tile_plan(body)
+        return {"bbox": bbox, "tiles": count, "approx_bytes": count * tiles.TYPICAL_TILE_BYTES,
+                "too_many": count > tiles.MAX_TILES, "limit": tiles.MAX_TILES}
+
+    def tile_start(self, body: dict) -> dict:
+        source = str(body.get("source", "")).strip()
+        why = tiles.refusal(source)
+        if why:
+            raise BadRequest(why)
+        if self.tile_job and self.tile_job.running:
+            raise BadRequest("a download is already running")
+        bbox, zmin, zmax, count = self._tile_plan(body)
+        if count > tiles.MAX_TILES:
+            raise BadRequest(f"{count} tiles is over the limit of {tiles.MAX_TILES}; "
+                             "use a smaller area or fewer zoom levels")
+        wanted = tiles.tiles_for(bbox, zmin, zmax)
+        self.remember(tile_source=source, tile_attribution=str(body.get("attribution", ""))[:200])
+        self.tile_job = tiles.Download(self.tile_store, source, wanted, fetch=self.tile_fetch,
+                                       delay=float(body.get("delay", 0.1)))
+        self.tile_job.start()
+        return self.tile_status()
+
+    def tile_stop(self) -> dict:
+        if self.tile_job:
+            self.tile_job.stop()
+        return self.tile_status()
+
+    def tile_status(self) -> dict:
+        s = self.settings()
+        return {"stored": self.tile_store.usage(), "source": s.get("tile_source", ""),
+                "attribution": s.get("tile_attribution", ""),
+                "job": self.tile_job.status() if self.tile_job else None}
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def _send(self, code: int, body: bytes, kind: str = "application/json"):
+        def _send(self, code: int, body: bytes, kind: str = "application/json", cache: bool = False):
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -233,6 +380,26 @@ def make_handler(app: App):
                         return self._send(200, f.read(), "text/html; charset=utf-8")
                 if method == "GET" and path == "/api/status":
                     return self._json(app.status())
+                if method == "GET" and path == "/api/settings":
+                    return self._json(app.settings())
+                if method == "GET" and path == "/api/track":
+                    query = dict(q.split("=", 1) for q in self.path.partition("?")[2].split("&") if "=" in q)
+                    return self._json(app.track(unquote(query.get("session", "current"))))
+                if method == "GET" and path == "/api/tiles":
+                    return self._json(app.tile_status())
+                if method == "GET" and path.startswith("/static/vendor/"):
+                    name = path.rsplit("/", 1)[1]
+                    vendor = os.path.join(STATIC, "vendor")
+                    kinds = {".js": "application/javascript", ".css": "text/css", ".txt": "text/plain"}
+                    if name in os.listdir(vendor) and os.path.splitext(name)[1] in kinds:
+                        with open(os.path.join(vendor, name), "rb") as f:
+                            return self._send(200, f.read(), kinds[os.path.splitext(name)[1]], cache=True)
+                if method == "GET" and path.startswith("/tiles/"):
+                    m = re.fullmatch(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png", path)
+                    data = app.tile_store.get(*m.groups()) if m else None
+                    if data is None:
+                        return self._send(404, b"", "text/plain")
+                    return self._send(200, data, tiles.content_type(data), cache=True)
                 if method == "GET" and path == "/api/networks":
                     return self._json(app.networks())
                 if method == "GET" and path == "/api/channels":
@@ -247,11 +414,14 @@ def make_handler(app: App):
                         return self._json(app.delete_network(net_id))
                 if method == "POST":
                     actions = {"/api/networks": app.save_network, "/api/start": app.start,
-                               "/api/mark": app.mark}
+                               "/api/mark": app.mark, "/api/gain": app.set_gain,
+                               "/api/tiles/plan": app.tile_plan, "/api/tiles/start": app.tile_start}
                     if path in actions:
                         return self._json(actions[path](self._body()))
                     if path == "/api/stop":
                         return self._json(app.stop())
+                    if path == "/api/tiles/stop":
+                        return self._json(app.tile_stop())
                 self._json({"error": "not found"}, 404)
             except BadRequest as exc:
                 self._json({"error": str(exc)}, 400)

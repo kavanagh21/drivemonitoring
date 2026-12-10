@@ -123,8 +123,35 @@ so it works on the Pi's own hotspot. No login.
   described above. Fields are labelled main ID and sub ID.
 - **Sessions:** list of what has been recorded.
 
-Not done: downloading or deleting sessions from the page, a map, changing gain
-while recording.
+- **Map:** the track of the current or any stored session, coloured by signal
+  level, SNR, number of transmitters seen, or the level of one chosen site;
+  transmitter sites, markers and the current position; tap a point for its
+  measurements. Uses Leaflet, served from the probe itself.
+- **Gain** can be changed during a preview or a recording. The receiver tools
+  take gain on the command line, so the tool is restarted: there is a short
+  gap, a `gain_changed` event is logged, and every measurement carries the
+  gain in force. Levels either side of a change are not comparable.
+- **Remembered choices:** the network, mode, gain, burst timing and antenna
+  used last are stored on the probe and pre-selected next time.
+
+Not done: downloading or deleting sessions from the page.
+
+### Map background
+
+Three layers, in this order of preference:
+
+1. Tiles stored on the probe (`sfnprobe/tiles.py`), fetched in advance over a
+   wired connection for a chosen network plus a margin, or for the area on
+   screen. Capped at 20,000 tiles per download.
+2. A live street map loaded by the phone itself, if it has mobile data while
+   joined to the hotspot.
+3. A plain background. Track, sites and measurements are always drawn.
+
+The source for stored tiles is a setting, and must be one whose terms allow
+offline storage. OpenStreetMap's own tile server prohibits fetching tiles
+that nobody is actively viewing, so downloads from it are refused. No source
+has been chosen or tested yet; the download has only been run against a
+stand-in.
 
 ## How timing is measured
 

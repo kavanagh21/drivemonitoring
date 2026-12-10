@@ -53,7 +53,12 @@ def wait_for(call, test, seconds=15):
 def test_page_and_tables(site):
     code, page = site("/")
     assert code == 200 and b"<title>SFN probe</title>" in page
-    assert b"http://" not in page and b"https://" not in page      # nothing fetched from the internet
+    # the only outside addresses are the optional live street map and its credit
+    outside = [w for w in page.split(b'"') + page.split(b"'") if w.startswith((b"http://", b"https://"))]
+    assert outside and all(b"openstreetmap.org" in w or b"//example.com/" in w for w in outside)
+    code, js = site("/static/vendor/leaflet.js")
+    assert code == 200 and b"Leaflet" in js[:300]
+    assert site("/static/vendor/..%2Findex.html")[0] == 404
     assert site("/api/channels")[1]["12B"] == 225_648_000
     assert site("/api/status")[1]["state"] == "idle"
     assert site("/api/nothing")[0] == 404
@@ -97,3 +102,85 @@ def test_preview_then_record(site):
     sessions = site("/api/sessions")[1]
     assert len(sessions) == 1 and sessions[0]["note"] == "A38 run" and sessions[0]["network"] == "Test mux"
     assert sessions[0]["ended"] and sessions[0]["seconds"] > 1.5
+
+
+def test_gain_settings_and_track(site, tmp_path):
+    site("/api/networks", NET)
+    assert site("/api/gain", {"gain": 30})[0] == 400              # nothing running
+    assert site("/api/status")[1]["gain_range"]["unit"] == "dB"
+    site("/api/start", {"mode": "drive", "network": "test-mux", "gain": 20, "antenna": "roof whip"})
+    wait_for(site, lambda s: s.get("metrics") and s.get("fix"))
+    assert site("/api/gain", {"gain": 999})[0] == 400
+    assert site("/api/gain", {"gain": "loud"})[0] == 400
+    code, st = site("/api/gain", {"gain": 46})
+    assert code == 200 and st["gain"] == 46
+    st = wait_for(site, lambda s: (s.get("metrics") or {}).get("gain") == 46 and s["metrics"].get("clipped_fraction", 0) > 0.001)
+    assert any(e["kind"] == "gain_changed" and e["old"] == 20 and e["new"] == 46 for e in st["events"])
+    assert site("/api/mark", {"text": "lay-by"})[0] == 200
+    live = wait_for_track(site, "current", 2)
+    assert live["sites"] == [{"name": "Alpha", "lat": 52.48, "lon": -1.89, "pattern": 11, "comb": 1}]
+    assert live["fix"] and live["markers"][0]["text"] == "lay-by"
+    assert {t["name"] for t in live["points"][-1]["tx"]} == {"Alpha", "Bravo", "Charlie", "Delta"}
+    site("/api/stop", {})
+    name = site("/api/sessions")[1][0]["name"]
+    stored = site("/api/track?session=" + name)[1]
+    assert len(stored["points"]) >= 2 and stored["markers"][0]["text"] == "lay-by" and stored["fix"] is None
+    assert site("/api/track?session=..%2F..")[0] == 400
+    assert site("/api/track?session=2020-01-01T000000Z")[0] == 400
+    remembered = site("/api/settings")[1]
+    assert remembered["network"] == "test-mux" and remembered["gain"] == 46 and remembered["antenna"] == "roof whip"
+
+
+def wait_for_track(call, session, points):
+    end = time.time() + 15
+    while time.time() < end:
+        t = call("/api/track?session=" + session)[1]
+        if len(t["points"]) >= points:
+            return t
+        time.sleep(0.3)
+    raise AssertionError("no track")
+
+
+def test_settings_survive_a_restart(tmp_path):
+    first = App(str(tmp_path / "s"), str(tmp_path / "n"), min_free_bytes=0)
+    first.save_network(dict(NET, name="North Birmingham"))
+    first.remember(network="north-birmingham", gain=31.5)
+    again = App(str(tmp_path / "s"), str(tmp_path / "n"), min_free_bytes=0)
+    assert again.settings() == {"network": "north-birmingham", "gain": 31.5}
+    assert [n["name"] for n in again.networks()] == ["North Birmingham"]
+
+
+def test_stored_map_tiles(tmp_path):
+    from sfnprobe import tiles
+    assert tiles.tile_xy(52.48, -1.89, 10) == (506, 336)
+    assert "OpenStreetMap" in tiles.refusal("https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+    assert "OpenStreetMap" in tiles.refusal("https://a.tile.openstreetmap.org/{z}/{x}/{y}.png")
+    assert tiles.refusal("https://tiles.example.com/{z}/{x}.png")
+    assert tiles.refusal("https://tiles.example.com/{z}/{x}/{y}.png?key=abc") is None
+
+    app = App(str(tmp_path / "s"), str(tmp_path / "n"), min_free_bytes=0)
+    app.save_network(NET)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 50
+    asked = []
+    app.tile_fetch = lambda url: asked.append(url) or png
+    area = {"network": "test-mux", "margin_km": 5, "zoom_min": 8, "zoom_max": 12, "delay": 0}
+    plan = app.tile_plan(area)
+    assert 5 <= plan["tiles"] < 200 and not plan["too_many"]
+    with pytest.raises(Exception, match="OpenStreetMap"):
+        app.tile_start(dict(area, source="https://tile.openstreetmap.org/{z}/{x}/{y}.png"))
+    with pytest.raises(Exception, match="over the limit"):
+        app.tile_start(dict(area, zoom_max=19, margin_km=200, source="https://tiles.example.com/{z}/{x}/{y}.png"))
+    app.tile_start(dict(area, source="https://tiles.example.com/{z}/{x}/{y}.png?key=abc", attribution="(c) Example"))
+    app.tile_job.join(10)
+    st = app.tile_status()
+    assert st["job"]["done"] == plan["tiles"] and st["job"]["failed"] == 0 and not st["job"]["running"]
+    assert st["stored"]["tiles"] == plan["tiles"] and st["attribution"] == "(c) Example"
+    assert all(u.startswith("https://tiles.example.com/") and u.endswith("?key=abc") for u in asked)
+    z, x, y = tiles.tiles_for(tuple(plan["bbox"]), 12, 12)[0]
+    assert app.tile_store.get(z, x, y) == png and app.tile_store.get(3, 0, 0) is None
+    app.tile_start(dict(area, source="https://tiles.example.com/{z}/{x}/{y}.png?key=abc"))
+    app.tile_job.join(10)
+    assert app.tile_job.status()["already_stored"] == plan["tiles"] and len(asked) == plan["tiles"]
+    with pytest.raises(Exception, match="no site positions"):
+        app.save_network({"name": "Bare", "channel": "12B", "transmitters": [{"name": "A", "pattern": 1, "comb": 1}]})
+        app.tile_plan({"network": "bare"})

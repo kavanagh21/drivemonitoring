@@ -65,6 +65,8 @@ class Recorder:
         self._metrics_due = threading.Event()
         self._reader_done = threading.Event()
         self.recent_events = collections.deque(maxlen=20)
+        self.track = []                      # every measurement that has a position
+        self._gain_changed = threading.Event()
         self._counts = {"received": 0, "stored": 0, "overruns": 0, "missing_events": 0,
                         "metrics": 0, "metrics_skipped": 0}
 
@@ -121,7 +123,17 @@ class Recorder:
         return path
 
     def mark(self, text: str) -> None:
-        self._event("marker", text=text)
+        fix = self.latest_fix or {}
+        where = {k: fix[k] for k in ("lat", "lon") if k in fix}
+        self._event("marker", text=text, **where)
+
+    def set_gain(self, gain: float) -> None:
+        """Change receiver gain. Levels before and after are not comparable,
+        so the change is logged and each measurement carries its gain."""
+        old = self.source.gain
+        self.source.set_gain(gain)
+        self._gain_changed.set()
+        self._event("gain_changed", old=old, new=self.source.gain)
 
     def status(self) -> dict:
         with self._lock:
@@ -131,6 +143,7 @@ class Recorder:
                 "seconds": counts["received"] / fs, "stored_seconds": counts["stored"] / fs,
                 "started": getattr(self, "_started", None),
                 "network": self.network.name if self.network else None,
+                "gain": self.source.gain, "gain_range": self.source.GAIN,
                 "source": self.source.kind, "bytes_per_second": 2 * fs * np.dtype(self.source.dtype).itemsize,
                 **counts, "fix": self.latest_fix, "metrics": self.latest_metrics,
                 "events": list(self.recent_events)}
@@ -178,8 +191,17 @@ class Recorder:
                     break
                 now = time.monotonic()
                 ns = len(raw) // 2
+                if self._gain_changed.is_set():
+                    # the receiver was restarted: begin timing afresh, and do
+                    # not measure across the change
+                    self._gain_changed.clear()
+                    t0, lag_ref = None, None
+                    lags.clear()
+                    with self._lock:
+                        self._ring.clear()
+                        self._ring_samples = 0
                 if t0 is None:
-                    t0 = now - ns / fs
+                    t0 = now - (n + ns) / fs
                 if src.realtime:
                     # Samples the clock says should have arrived but did not.
                     # A late buffer catches up again; lost samples never do,
@@ -296,7 +318,8 @@ class Recorder:
             else iqfile.from_cs16(raw, self.source.bits)
         x = iqfile.resample(x, fs, dab.FS)
         r = analyse(x, clipped, expected=self.network.codes if self.network else ())
-        rec = {"sample": first, "count": len(raw) // 2, "mono": time.monotonic(), "utc": _utc()}
+        rec = {"sample": first, "count": len(raw) // 2, "mono": time.monotonic(), "utc": _utc(),
+               "gain": self.source.gain}
         fix = self.latest_fix
         if fix:
             rec.update({k: fix[k] for k in ("lat", "lon", "speed") if k in fix})
@@ -308,5 +331,7 @@ class Recorder:
         else:
             rec["no_signal"] = r.get("reason")
         self.latest_metrics = rec
+        if "lat" in rec:
+            self.track.append(rec)
         self._counts["metrics"] += 1
         self._log("metrics", rec)

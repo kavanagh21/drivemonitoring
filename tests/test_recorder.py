@@ -170,3 +170,35 @@ def test_gpsd_client_over_a_socket():
         if len(got) == 3:
             stop.set()
     assert got == [52.0, 53.0, 54.0]
+
+
+def test_receiver_tool_restarts_on_gain_change():
+    """A stand-in for rtl_sdr: a program that writes its gain value as samples."""
+    import sys
+    from sfnprobe.sources import _ProcessSource
+
+    class Fake(_ProcessSource):
+        kind, fs, fmt, bits = "fake", 20_000, "cu8", 8
+
+        def __init__(self):
+            self.gain = 20.0
+
+        def command(self):
+            code = ("import sys\nb = bytes([%d]) * 4096\nwhile True:\n    sys.stdout.buffer.write(b)" % int(self.gain))
+            return [sys.executable, "-c", code]
+
+    src = Fake()
+    src.start()
+    try:
+        first = src.read()
+        assert len(first) == 2 * src.chunk_samples and set(first.tolist()) == {20}
+        src.set_gain(33)
+        for _ in range(60):                       # the old program's output drains first
+            chunk = src.read()
+            assert chunk is not None and len(chunk) == 2 * src.chunk_samples
+            if set(chunk.tolist()) == {33}:
+                break
+        else:
+            raise AssertionError("never saw samples at the new gain")
+    finally:
+        src.stop()

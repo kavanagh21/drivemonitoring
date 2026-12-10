@@ -4,14 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SFN probe</title>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<script src="/static/vendor/leaflet.js" defer></script>
 <style>
   :root { --bg:#10151c; --card:#1a222d; --line:#2c3848; --text:#e8edf3; --dim:#93a1b3;
           --ok:#4cc38a; --warn:#f2b84b; --bad:#ef6a6a; --accent:#5aa9f5; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text);
          font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-  header { display:flex; align-items:center; gap:10px; padding:12px 14px; position:sticky; top:0;
-           background:var(--bg); border-bottom:1px solid var(--line); z-index:2; }
+  .top { position:sticky; top:0; background:var(--bg); z-index:1100; }   /* above the map's own layers */
+  header { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); }
   header h1 { font-size:17px; margin:0; flex:1; }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; font-weight:600; background:var(--line); }
   .pill.rec { background:var(--bad); color:#fff; } .pill.prev { background:var(--accent); color:#04121f; }
@@ -45,15 +47,24 @@
   .tx { border:1px solid var(--line); border-radius:8px; padding:8px 10px 12px; margin-top:10px; }
   .msg { margin-top:10px; font-size:14px; } .list div.item { padding:10px 0; border-top:1px solid var(--line); }
   .list div.item:first-child { border-top:0; }
+  #mapBox { height:58vh; min-height:320px; border-radius:8px; margin-top:10px; }
+  .leaflet-container { background:#e9edf2; font:13px system-ui,sans-serif; }
+  .leaflet-popup-content { margin:10px 12px; color:#191919; } .leaflet-popup-content td { border:0; padding:1px 8px 1px 0; }
+  #legend { display:flex; align-items:center; gap:8px; margin-top:10px; font-size:13px; flex-wrap:wrap; }
+  #legend .bar { flex:1; min-width:120px; height:12px; border-radius:6px; }
+  #legend .chip { width:12px; height:12px; border-radius:50%; display:inline-block; }
 </style>
 </head>
 <body>
+<div class="top">
 <header><h1>SFN probe</h1><span id="pill" class="pill">idle</span></header>
 <nav>
   <button data-tab="live" class="on">Live</button>
+  <button data-tab="map">Map</button>
   <button data-tab="networks">Networks</button>
   <button data-tab="sessions">Sessions</button>
 </nav>
+</div>
 <main>
 
 <section id="live" class="on">
@@ -75,6 +86,10 @@
     </div>
     <div class="meter"><i id="levelBar" style="width:0"></i></div>
     <div id="clip" class="msg"></div>
+    <div class="row" id="gainRow" style="align-items:end">
+      <div><label for="gain">Gain, <span id="gainUnit">dB</span></label><input id="gain" type="number" value="20" step="0.1" inputmode="decimal"></div>
+      <button class="small" id="gainBtn" style="flex:0 0 auto;padding:12px 16px;display:none">Apply gain</button>
+    </div>
   </div>
 
   <div class="card">
@@ -93,11 +108,8 @@
     <h2>Session</h2>
     <label for="net">Network</label>
     <select id="net"></select>
-    <div class="row">
-      <div><label for="mode">Mode</label>
-        <select id="mode"><option value="drive">Drive (continuous)</option><option value="burst">Bursts</option><option value="parked">Parked</option></select></div>
-      <div><label for="gain">Gain, dB</label><input id="gain" type="number" value="20" step="0.1" inputmode="decimal"></div>
-    </div>
+    <label for="mode">Mode</label>
+    <select id="mode"><option value="drive">Drive (continuous)</option><option value="burst">Bursts</option><option value="parked">Parked</option></select>
     <div class="row" id="burstRow" style="display:none">
       <div><label for="bOn">Record for, s</label><input id="bOn" type="number" value="1" step="0.1" inputmode="decimal"></div>
       <div><label for="bPer">In every, s</label><input id="bPer" type="number" value="5" step="0.1" inputmode="decimal"></div>
@@ -113,6 +125,38 @@
     <button class="act stop" id="stopBtn">Stop</button>
   </div>
   <div id="liveMsg" class="msg bad"></div>
+</section>
+
+<section id="map">
+  <div class="card">
+    <div class="row">
+      <div><label for="mapSess">Session</label><select id="mapSess"></select></div>
+      <div><label for="mapBy">Colour by</label><select id="mapBy"></select></div>
+    </div>
+    <div id="mapBox"></div>
+    <div id="legend"></div>
+    <div id="mapNote" class="dim" style="font-size:12px;margin-top:6px"></div>
+  </div>
+  <div class="card">
+    <h2>Maps stored on the probe</h2>
+    <div id="tileStored" class="dim">–</div>
+    <label for="tileSrc">Tile source address, with {z}, {x} and {y}</label>
+    <input id="tileSrc" placeholder="https://example.com/tiles/{z}/{x}/{y}.png?key=…" autocapitalize="off" autocorrect="off">
+    <label for="tileAttr">Credit line the source asks for</label>
+    <input id="tileAttr" placeholder="© …">
+    <div class="row">
+      <div><label for="tileArea">Area</label><select id="tileArea"><option value="network">Around the chosen network</option><option value="view">What the map shows now</option></select></div>
+      <div><label for="tileMargin">Margin, km</label><input id="tileMargin" type="number" value="10" inputmode="decimal"></div>
+    </div>
+    <div class="row">
+      <div><label for="zMin">Zoom from</label><input id="zMin" type="number" value="8" inputmode="numeric"></div>
+      <div><label for="zMax">to</label><input id="zMax" type="number" value="15" inputmode="numeric"></div>
+    </div>
+    <button class="act ghost" id="tilePlan">Count tiles</button>
+    <button class="act" id="tileGo">Download to the probe</button>
+    <div id="tileMsg" class="msg"></div>
+    <div class="dim" style="font-size:12px;margin-top:8px">Do this at home with the probe on a wired connection. Use a source whose terms allow storing tiles for offline use. OpenStreetMap's own server does not, and is refused.</div>
+  </div>
 </section>
 
 <section id="networks">
@@ -131,6 +175,7 @@
     <button class="small" id="addTx" style="margin-top:10px">Add transmitter</button>
     <div class="dim" style="font-size:12px;margin-top:8px">Main ID is the TII pattern (0–69), usually the same for every site. Sub ID is the comb (0–23) and must differ between sites. Position and offset are optional here, but the offset solver needs them.</div>
     <button class="act" id="saveNet">Save network</button>
+    <button class="act ghost" id="copyNet">Save as a copy</button>
     <button class="act ghost" id="delNet">Delete network</button>
     <div id="netMsg" class="msg"></div>
   </div>
@@ -158,7 +203,9 @@ const fmtBytes = b => b >= 1e9 ? (b/1e9).toFixed(0) + ' GB' : (b/1e6).toFixed(0)
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === b.dataset.tab));
+  window.scrollTo(0, 0);
   if (b.dataset.tab === 'networks') loadNetworks();
+  if (b.dataset.tab === 'map') openMap();
   if (b.dataset.tab === 'sessions') loadSessions();
 });
 $('mode').onchange = () => $('burstRow').style.display = $('mode').value === 'burst' ? 'flex' : 'none';
@@ -185,8 +232,8 @@ function drawCir(m) {
   for (let d = Math.ceil(lo / step) * step; d <= hi; d += step) g.fillText(d, x(d), H - 10);
   g.lineWidth = 4; g.strokeStyle = '#93a1b3';
   peaks.forEach(p => { g.beginPath(); g.moveTo(x(p.delay_us), y(floor)); g.lineTo(x(p.delay_us), y(Math.min(0, p.rel_db))); g.stroke(); });
-  g.fillStyle = '#4cc38a';
-  txs.forEach(t => { if (t.rel_db < floor) return; g.beginPath(); g.arc(x(t.delay_us), y(Math.min(0, t.rel_db)), 8, 0, 7); g.fill(); });
+  g.fillStyle = '#338ced'; g.strokeStyle = '#1a222d'; g.lineWidth = 3;
+  txs.forEach(t => { if (t.rel_db < floor) return; g.beginPath(); g.arc(x(t.delay_us), y(Math.min(0, t.rel_db)), 8, 0, 7); g.fill(); g.stroke(); });
 }
 
 function render(st) {
@@ -200,6 +247,11 @@ function render(st) {
   $('disk').textContent = fmtBytes(st.free_bytes);
   $('diskLabel').textContent = rec && !prev && st.bytes_per_second
     ? 'free, about ' + (st.free_bytes / st.bytes_per_second / 3600).toFixed(1) + ' h' : 'disk free';
+  const range = st.gain_range, active = rec && !!range;
+  $('gainRow').style.display = range ? 'flex' : 'none';
+  if (range) { $('gain').min = range.min; $('gain').max = range.max; $('gain').step = range.step; $('gainUnit').textContent = range.unit; }
+  $('gainBtn').style.display = active ? 'block' : 'none';
+  if (active && !gainDirty && document.activeElement !== $('gain') && st.gain != null) $('gain').value = st.gain;
   const fix = st.fix;
   $('gps').textContent = fix ? (fix.speed != null ? (fix.speed * 2.237).toFixed(0) + ' mph' : 'fix') : (st.gps === 'none' ? 'off' : 'no fix');
   $('gps').className = fix ? 'ok' : (st.gps === 'none' ? 'dim' : 'warn');
@@ -227,6 +279,10 @@ function render(st) {
   drawCir(m);
 }
 
+let gainDirty = false;
+$('gain').oninput = () => gainDirty = true;
+$('gainBtn').onclick = () => act(async () => { await api('/api/gain', {gain: $('gain').value}); gainDirty = false; });
+
 async function poll() {
   try { render(await api('/api/status')); $('liveMsg').textContent = ''; }
   catch (e) { $('liveMsg').textContent = 'Lost contact with the probe'; }
@@ -234,8 +290,9 @@ async function poll() {
 const sessionBody = mode => ({mode, network: $('net').value || null, gain: $('gain').value,
   burst_on: $('bOn').value, burst_period: $('bPer').value, note: $('note').value, antenna: $('antenna').value});
 const act = async fn => { try { await fn(); await poll(); } catch (e) { $('liveMsg').textContent = e.message; } };
-$('startBtn').onclick = () => act(() => api('/api/start', sessionBody($('mode').value)));
-$('previewBtn').onclick = () => act(() => $('pill').textContent === 'preview' ? api('/api/stop', {}) : api('/api/start', sessionBody('preview')));
+const begin = mode => act(async () => { await api('/api/start', sessionBody(mode)); gainDirty = false; });
+$('startBtn').onclick = () => begin($('mode').value);
+$('previewBtn').onclick = () => $('pill').textContent === 'preview' ? act(() => api('/api/stop', {})) : begin('preview');
 $('stopBtn').onclick = () => act(() => api('/api/stop', {}));
 $('markBtn').onclick = () => act(async () => { await api('/api/mark', {text: $('markText').value}); $('markText').value = ''; });
 
@@ -280,18 +337,21 @@ function edit(net) {
 $('newNet').onclick = () => edit({transmitters: [{pattern: '', comb: '', offset_us: 0}]});
 $('addTx').onclick = () => { const rows = $('txRows').querySelectorAll('.tx'), last = rows[rows.length - 1];
   txRow({pattern: last ? last.querySelector('[data-k=pattern]').value : '', offset_us: 0}); };
-$('saveNet').onclick = async () => {
+const saveNetwork = async copy => {
   const num = (v, int) => v === '' ? null : (int ? parseInt(v, 10) : parseFloat(v));
   const transmitters = [...$('txRows').querySelectorAll('.tx')].map(d => { const g = k => d.querySelector('[data-k=' + k + ']').value.trim();
     return {name: g('name'), pattern: num(g('pattern'), true), comb: num(g('comb'), true), lat: num(g('lat')), lon: num(g('lon')),
             height_m: num(g('height_m')), offset_us: num(g('offset_us')) ?? 0}; });
   try {
-    const r = await api('/api/networks', {id: editing, name: $('nName').value.trim(), channel: $('nChan').value, transmitters});
-    editing = r.id; $('delNet').style.display = 'block';
+    const name = $('nName').value.trim() + (copy ? ' copy' : '');
+    const r = await api('/api/networks', {id: copy ? null : editing, name, channel: $('nChan').value, transmitters});
+    editing = r.id; $('nName').value = name; $('delNet').style.display = 'block';
     $('netMsg').innerHTML = '<div class="ok">Saved</div>' + r.warnings.map(w => '<div class="warn">' + esc(w) + '</div>').join('');
     loadNetworks();
   } catch (e) { $('netMsg').innerHTML = '<div class="bad">' + esc(e.message) + '</div>'; }
 };
+$('saveNet').onclick = () => saveNetwork(false);
+$('copyNet').onclick = () => saveNetwork(true);
 $('delNet').onclick = async () => { if (!editing || !confirm('Delete this network?')) return;
   await api('/api/networks/' + editing, undefined, 'DELETE'); $('editor').style.display = 'none'; loadNetworks(); };
 
@@ -303,10 +363,99 @@ async function loadSessions() {
     '</div>' + (s.note ? '<div>' + esc(s.note) + '</div>' : '') + '</div>').join('') : '<div class="dim">None yet</div>';
 }
 
+// ---- map ----------------------------------------------------------------
+const RAMP = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0e3d7e'];   // one hue, light to dark
+const rampAt = t => { t = Math.max(0, Math.min(1, t)) * (RAMP.length - 1); const i = Math.min(RAMP.length - 2, Math.floor(t)), f = t - i;
+  const c = k => parseInt(RAMP[i].substr(1 + 2 * k, 2), 16) * (1 - f) + parseInt(RAMP[i + 1].substr(1 + 2 * k, 2), 16) * f;
+  return 'rgb(' + Math.round(c(0)) + ',' + Math.round(c(1)) + ',' + Math.round(c(2)) + ')'; };
+let lmap = null, dots = null, mapData = null, fitted = null, tileInfo = null;
+const valueOf = (p, by) => by === 'level' ? p.level : by === 'snr' ? p.snr : by === 'count' ? p.tx.length
+  : ((p.tx.find(t => t.name === by.slice(3)) || {}).level ?? null);
+const UNITS = {level: 'dBFS', snr: 'dB', count: 'transmitters'};
+
+async function openMap() {
+  if (!lmap) {
+    lmap = L.map('mapBox', {preferCanvas: true}).setView([52.5, -1.9], 10);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(lmap);
+    tileInfo = await api('/api/tiles');
+    L.tileLayer('/tiles/{z}/{x}/{y}.png', {maxZoom: 19, attribution: esc(tileInfo.attribution)}).addTo(lmap);
+    dots = L.layerGroup().addTo(lmap);
+    $('tileSrc').value = tileInfo.source; $('tileAttr').value = tileInfo.attribution;
+  }
+  setTimeout(() => lmap.invalidateSize(), 50);
+  const list = await api('/api/sessions'), keep = $('mapSess').value || 'current';
+  $('mapSess').innerHTML = '<option value="current">Current</option>' + list.map(s => '<option>' + esc(s.name) + '</option>').join('');
+  $('mapSess').value = keep; if ($('mapSess').selectedIndex < 0) $('mapSess').value = 'current';
+  showTiles(); loadTrack();
+}
+async function loadTrack() {
+  mapData = await api('/api/track?session=' + encodeURIComponent($('mapSess').value));
+  const names = [...new Set(mapData.points.flatMap(p => p.tx.map(t => t.name)))].sort(), keep = $('mapBy').value || 'level';
+  $('mapBy').innerHTML = '<option value="level">Signal level</option><option value="snr">SNR</option><option value="count">Transmitters seen</option>' +
+    names.map(n => '<option value="tx:' + esc(n) + '">Level of ' + esc(n) + '</option>').join('');
+  $('mapBy').value = keep; if ($('mapBy').selectedIndex < 0) $('mapBy').value = 'level';
+  drawMap();
+}
+function drawMap() {
+  const by = $('mapBy').value, pts = mapData.points, vals = pts.map(p => valueOf(p, by)).filter(v => v != null);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (by !== 'count') { lo = Math.floor(lo); hi = Math.ceil(hi); }
+  if (!(hi > lo)) hi = lo + 1;
+  dots.clearLayers();
+  pts.forEach(p => { const v = valueOf(p, by);
+    L.circleMarker([p.lat, p.lon], {radius: 7, color: '#0e3d7e', weight: 1, opacity: .7,
+      fillColor: v == null ? '#b9c0c8' : rampAt((v - lo) / (hi - lo)), fillOpacity: .95})
+     .bindPopup('<b>' + esc((p.t || '').slice(11, 19)) + '</b> · level ' + (p.level ?? NaN).toFixed(1) + ' dBFS · SNR ' + (p.snr ?? NaN).toFixed(0) +
+       ' dB' + (p.speed != null ? ' · ' + (p.speed * 2.237).toFixed(0) + ' mph' : '') + '<table>' + p.tx.map(t => '<tr><td>' + esc(t.name) +
+       '</td><td>' + (t.delay >= 0 ? '+' : '') + t.delay.toFixed(2) + ' µs</td><td>' + t.rel.toFixed(1) + ' dB</td></tr>').join('') + '</table>').addTo(dots); });
+  mapData.markers.forEach(m => L.circleMarker([m.lat, m.lon], {radius: 5, color: '#191919', weight: 2, fillColor: '#ffffff', fillOpacity: 1})
+    .bindTooltip(esc(m.text || 'marker')).addTo(dots));
+  mapData.sites.forEach(s => L.circleMarker([s.lat, s.lon], {radius: 9, color: '#191919', weight: 3, fillColor: '#ffffff', fillOpacity: 1})
+    .bindTooltip(esc(s.name), {permanent: true, direction: 'top', offset: [0, -8]}).addTo(dots));
+  if (mapData.fix) L.circleMarker([mapData.fix.lat, mapData.fix.lon], {radius: 11, color: '#191919', weight: 3, fill: false}).addTo(dots);
+  const all = pts.map(p => [p.lat, p.lon]).concat(mapData.sites.map(s => [s.lat, s.lon]));
+  if (all.length && fitted !== $('mapSess').value) { lmap.fitBounds(all, {padding: [30, 30], maxZoom: 15}); fitted = $('mapSess').value; }
+  const label = by.startsWith('tx:') ? 'dBFS' : UNITS[by];
+  $('legend').innerHTML = vals.length ? '<span>' + lo + '</span><span class="bar" style="background:linear-gradient(90deg,' + RAMP.join(',') + ')"></span><span>' + hi + ' ' + label +
+    '</span>' + (by.startsWith('tx:') ? '<span><i class="chip" style="background:#b9c0c8"></i> not seen</span>' : '') : '<span class="dim">No positioned measurements in this session yet</span>';
+  $('mapNote').textContent = (mapData.total > pts.length ? 'Showing ' + pts.length + ' of ' + mapData.total + ' points. ' : '') +
+    'White circles are transmitter sites; tap a point for its measurements.';
+}
+$('mapSess').onchange = () => { fitted = null; loadTrack(); };
+$('mapBy').onchange = drawMap;
+setInterval(() => { if ($('map').classList.contains('on') && lmap && $('mapSess').value === 'current' && !document.querySelector('.leaflet-popup')) loadTrack(); }, 3000);
+
+// stored tiles
+const fmtMB = b => (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB';
+function showTiles() { $('tileStored').textContent = tileInfo ? tileInfo.stored.tiles + ' tiles stored, ' + fmtMB(tileInfo.stored.bytes) : '–'; }
+const tileBody = () => { const b = {zoom_min: $('zMin').value, zoom_max: $('zMax').value, margin_km: $('tileMargin').value,
+    source: $('tileSrc').value, attribution: $('tileAttr').value};
+  if ($('tileArea').value === 'view') { const v = lmap.getBounds(); b.bbox = [v.getSouth(), v.getWest(), v.getNorth(), v.getEast()]; }
+  else b.network = $('net').value;
+  return b; };
+const tileSay = (text, cls) => $('tileMsg').innerHTML = '<span class="' + (cls || '') + '">' + esc(text) + '</span>';
+$('tilePlan').onclick = async () => { try { const p = await api('/api/tiles/plan', tileBody());
+    tileSay(p.tiles + ' tiles, roughly ' + fmtMB(p.approx_bytes) + (p.too_many ? '. Over the limit of ' + p.limit + ': use a smaller area or fewer zoom levels' : ''), p.too_many ? 'bad' : ''); }
+  catch (e) { tileSay(e.message, 'bad'); } };
+async function watchTiles() { tileInfo = await api('/api/tiles'); showTiles(); const j = tileInfo.job; if (!j) return;
+  tileSay((j.running ? 'Downloading: ' : 'Finished: ') + j.done + ' fetched, ' + j.already_stored + ' already stored, ' + j.failed + ' failed, of ' + j.total +
+    (j.error ? '. Last error: ' + j.error : ''), j.failed ? 'warn' : j.running ? '' : 'ok');
+  if (j.running) setTimeout(watchTiles, 1000); else lmap.eachLayer(l => l.redraw && l.redraw()); }
+$('tileGo').onclick = async () => { try { await api('/api/tiles/start', tileBody()); watchTiles(); } catch (e) { tileSay(e.message, 'bad'); } };
+
 (async () => {
   const ch = await api('/api/channels');
   $('nChan').innerHTML = Object.keys(ch).map(c => '<option value="' + c + '">' + c + ' · ' + (ch[c] / 1e6).toFixed(3) + ' MHz</option>').join('');
-  await fillNetSelect(); poll(); setInterval(poll, 1000);
+  await fillNetSelect();
+  const s = await api('/api/settings');                    // what was used last time
+  if (s.network != null) { $('net').value = s.network; if ($('net').selectedIndex < 0) $('net').value = ''; }
+  if (s.mode) { $('mode').value = s.mode; $('mode').onchange(); }
+  if (s.gain != null) $('gain').value = s.gain;
+  if (s.burst_on) $('bOn').value = s.burst_on;
+  if (s.burst_period) $('bPer').value = s.burst_period;
+  if (s.antenna) $('antenna').value = s.antenna;
+  poll(); setInterval(poll, 1000);
 })();
 </script>
 </body>

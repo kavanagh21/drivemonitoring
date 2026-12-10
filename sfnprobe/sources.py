@@ -24,6 +24,8 @@ class Source:
     fmt: str = "cu8"
     bits: int = 8
     realtime: bool = True      # samples arrive at the rate they were taken
+    gain: float | None = None  # current gain, where the source has one
+    GAIN: dict | None = None   # its range: min, max, step, unit
 
     @property
     def dtype(self):
@@ -34,7 +36,11 @@ class Source:
         return int(self.fs) // 10
 
     def describe(self) -> dict:
-        return {"kind": self.kind, "sample_rate": self.fs, "format": self.fmt, "bits": self.bits}
+        return {"kind": self.kind, "sample_rate": self.fs, "format": self.fmt, "bits": self.bits,
+                "gain": self.gain}
+
+    def set_gain(self, gain: float) -> None:
+        raise RuntimeError("this source has no gain control")
 
     def start(self) -> None:
         pass
@@ -64,19 +70,27 @@ class _Paced(Source):
 class SynthSource(_Paced):
     """Endless synthetic network. Ten frames are generated once and repeated."""
     kind = "synthetic"
+    GAIN = {"min": 0, "max": 50, "step": 1, "unit": "dB"}
 
     def __init__(self, txs: list[Tx], fs: float = dab.FS, fmt: str = "cu8",
                  snr_db: float = 25.0, cfo_hz: float = 0.0, realtime: bool = True,
-                 seconds: float | None = None, seed: int = 1):
+                 seconds: float | None = None, seed: int = 1, gain: float = 20.0):
         self.fs, self.fmt, self.realtime = fs, fmt, realtime
         self.bits = 8 if fmt == "cu8" else 12
         self.txs = txs
         self._limit = None if seconds is None else int(seconds * fs)
         x = synth(txs, nframes=10, snr_db=snr_db, rx_cfo_hz=cfo_hz, start=0, seed=seed)
-        x = iqfile.resample(x, dab.FS, fs)
-        self._loop = iqfile.to_cu8(x) if fmt == "cu8" else iqfile.to_cs16(x, bits=12)
+        self._x = iqfile.resample(x, dab.FS, fs).astype("complex64")
+        self.set_gain(gain)
         self._pos = 0
         self._count = 0
+
+    def set_gain(self, gain: float) -> None:
+        """20 dB gives a comfortable level; much more drives the samples into clipping."""
+        self.gain = float(gain)
+        rms = 0.18 * 10 ** ((self.gain - 20.0) / 20)
+        self._loop = iqfile.to_cu8(self._x, rms) if self.fmt == "cu8" \
+            else iqfile.to_cs16(self._x, rms, bits=12)
 
     def describe(self) -> dict:
         d = super().describe()
@@ -135,25 +149,41 @@ class FileSource(_Paced):
 
 
 class _ProcessSource(Source):
-    """A receiver tool that writes raw samples to its standard output."""
-    command: list[str] = []
+    """A receiver tool that writes raw samples to its standard output.
+
+    These tools take their gain on the command line, so changing gain means
+    stopping the tool and starting it again. That leaves a short gap in the
+    samples, which the recorder logs.
+    """
+    _restarting = False
+
+    def command(self) -> list[str]:
+        raise NotImplementedError
+
+    def _launch(self):
+        return subprocess.Popen(self.command(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, bufsize=0)
 
     def start(self) -> None:
-        self._proc = subprocess.Popen(self.command, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL, bufsize=0)
+        self._proc = self._launch()
 
     def read(self) -> np.ndarray | None:
         want = 2 * self.chunk_samples * np.dtype(self.dtype).itemsize
         buf = bytearray()
         while len(buf) < want:
-            part = self._proc.stdout.read(want - len(buf))
+            proc = self._proc
+            part = proc.stdout.read(want - len(buf))
             if not part:
+                if self._restarting or proc is not self._proc:
+                    while self._restarting:
+                        time.sleep(0.01)
+                    buf.clear()              # start again on a whole sample
+                    continue
                 return None
             buf += part
         return np.frombuffer(bytes(buf), dtype=self.dtype)
 
-    def stop(self) -> None:
-        proc = getattr(self, "_proc", None)
+    def _end(self, proc) -> None:
         if proc and proc.poll() is None:
             proc.terminate()
             try:
@@ -161,35 +191,53 @@ class _ProcessSource(Source):
             except subprocess.TimeoutExpired:
                 proc.kill()
 
+    def set_gain(self, gain: float) -> None:
+        self.gain = float(gain)
+        if getattr(self, "_proc", None) is None:
+            return
+        self._restarting = True
+        try:
+            self._end(self._proc)            # the receiver can only be opened once
+            self._proc = self._launch()
+        finally:
+            self._restarting = False
+
+    def stop(self) -> None:
+        self._end(getattr(self, "_proc", None))
+
 
 class RtlSdrSource(_ProcessSource):
     """RTL-SDR through `rtl_sdr`. Untested on hardware."""
     kind = "rtlsdr"
+    GAIN = {"min": 0, "max": 49.6, "step": 0.1, "unit": "dB"}
 
     def __init__(self, frequency_hz: int, gain_db: float = 20.0, device: int = 0, ppm: int = 0):
         self.fs, self.fmt, self.bits = dab.FS, "cu8", 8
-        self.frequency_hz, self.gain_db, self.device, self.ppm = frequency_hz, gain_db, device, ppm
-        self.command = ["rtl_sdr", "-d", str(device), "-f", str(int(frequency_hz)),
-                        "-s", str(dab.FS), "-g", str(gain_db)]
-        if ppm:
-            self.command += ["-p", str(ppm)]
-        self.command += ["-"]
+        self.frequency_hz, self.gain, self.device, self.ppm = frequency_hz, float(gain_db), device, ppm
+
+    def command(self) -> list[str]:
+        cmd = ["rtl_sdr", "-d", str(self.device), "-f", str(int(self.frequency_hz)),
+               "-s", str(dab.FS), "-g", str(self.gain)]
+        if self.ppm:
+            cmd += ["-p", str(self.ppm)]
+        return cmd + ["-"]
 
     def describe(self) -> dict:
-        return {**super().describe(), "frequency_hz": self.frequency_hz,
-                "gain_db": self.gain_db, "ppm": self.ppm}
+        return {**super().describe(), "frequency_hz": self.frequency_hz, "ppm": self.ppm}
 
 
 class AirspySource(_ProcessSource):
     """Airspy Mini or R2 through `airspy_rx`, 16-bit IQ. Untested on hardware."""
     kind = "airspy"
+    GAIN = {"min": 0, "max": 21, "step": 1, "unit": "linearity step"}
 
     def __init__(self, frequency_hz: int, fs: int = 3_000_000, linearity_gain: int = 10):
         self.fs, self.fmt, self.bits = fs, "cs16", 12
-        self.frequency_hz, self.linearity_gain = frequency_hz, linearity_gain
-        self.command = ["airspy_rx", "-f", f"{frequency_hz / 1e6:.6f}", "-a", str(int(fs)),
-                        "-t", "2", "-g", str(linearity_gain), "-r", "/dev/stdout"]
+        self.frequency_hz, self.gain = frequency_hz, float(linearity_gain)
+
+    def command(self) -> list[str]:
+        return ["airspy_rx", "-f", f"{self.frequency_hz / 1e6:.6f}", "-a", str(int(self.fs)),
+                "-t", "2", "-g", str(int(self.gain)), "-r", "/dev/stdout"]
 
     def describe(self) -> dict:
-        return {**super().describe(), "frequency_hz": self.frequency_hz,
-                "linearity_gain": self.linearity_gain}
+        return {**super().describe(), "frequency_hz": self.frequency_hz}
