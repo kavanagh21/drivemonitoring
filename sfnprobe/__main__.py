@@ -183,6 +183,14 @@ def main() -> None:
     m.add_argument("--echoes", type=float, default=0.0, help="chance of a reflection per site per stop")
     m.add_argument("--out", default="sessions")
 
+    c = sub.add_parser("check", help="check that a newly set-up probe is ready")
+    c.add_argument("--source", choices=["synth", "rtlsdr", "airspy"], default="rtlsdr")
+    c.add_argument("--gps", choices=["none", "gpsd"], default="gpsd")
+    c.add_argument("--channel", help="DAB block to test reception on, such as 12B")
+    c.add_argument("--network", help="network definition to take the channel from")
+    c.add_argument("--gain", type=float, default=20.0)
+    c.add_argument("--out", default="sessions", help="where sessions will be recorded")
+
     w = sub.add_parser("serve", help="run the phone page")
     w.add_argument("--source", choices=["synth", "file", "rtlsdr", "airspy"], required=True)
     w.add_argument("--file", help="capture to replay with --source file")
@@ -222,6 +230,14 @@ def main() -> None:
         route = [tuple(float(v) for v in leg.split(",")) for leg in args.route.split(";")]
         print("wrote", simulate(args.out, net, offsets, route, stops=args.stops, echo_chance=args.echoes))
         return
+    if args.cmd == "check":
+        from . import check
+        freq = network.CHANNELS.get(args.channel.upper()) if args.channel else \
+            (network.load(args.network).frequency if args.network else None)
+        results = check.run(args.source, args.gps, args.out, freq, args.gain)
+        for name, status, detail in results:
+            print(f"{status:5s} {name:10s} {detail}")
+        raise SystemExit(1 if any(status == check.FAIL for _, status, _ in results) else 0)
     if args.cmd == "serve":
         from .web import App, serve
         app = App(args.out, args.networks, source=args.source, gps=args.gps, file=args.file,

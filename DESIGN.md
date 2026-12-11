@@ -134,7 +134,8 @@ so it works on the Pi's own hotspot. No login.
 - **Remembered choices:** the network, mode, gain, burst timing and antenna
   used last are stored on the probe and pre-selected next time.
 
-Not done: downloading or deleting sessions from the page.
+- **Sessions:** solve timing, download the measurements (a zip with a CSV,
+  the GPS track and the logs, without the raw samples), or delete a session.
 
 ### Map background
 
@@ -228,11 +229,30 @@ response could not.
 
 - Maps: level per transmitter, delay spread, share of energy outside the guard
   interval, strongest transmitter.
-- MER from the differential constellation. An RTL-SDR's own noise limits this
-  to roughly 25 to 30 dB, so it describes reception, not transmitter compliance.
+- **MER: done.** Measured on the phase change between symbols, with each
+  symbol window placed just before the earliest significant arrival, so
+  transmitters inside the guard interval do no harm and those outside it show
+  up as a lower figure. In plain noise it reads about 1.7 dB under the SNR
+  figure. Carriers count in proportion to their strength, so it will not match
+  a test set that weights all carriers equally. An RTL-SDR's own noise limits
+  it to roughly 25 to 30 dB, so it describes reception, not transmitter
+  compliance. Shown live, on the map and in the export.
 - FIC pseudo-BER (decode, re-encode, compare) and FIB CRC failure rate.
 - Main-channel BER and audio by replaying segments through welle-cli first; a
   decoder of our own only if that proves insufficient.
+
+## Setting up the Pi
+
+`deploy/` holds an install script, a systemd unit that starts the phone page
+on boot, a hotspot script and a first-evening checklist. None of it has been
+run on a Pi. `python -m sfnprobe check` tests a set-up probe: it takes a
+second from the receiver and reports level, clipping and TII codes, then checks
+GPS, disk speed, processing speed and the clock.
+
+The RTL-SDR source and the self-check are tested against a stand-in program
+named `rtl_sdr` that plays a generated capture, including the restart on a gain
+change. That covers this project's side of the conversation with the tool,
+not the tool itself.
 
 ## Build order
 
@@ -240,7 +260,7 @@ response could not.
 2. Recorder service. **Done, simulated receiver and GPS only.**
 3. Phone page. **Done, simulated receiver and GPS only.**
 4. Offset solver and maps. **Solver and level maps done, simulation only.** Residual, delay-spread and guard-interval maps not done.
-5. MER and FIC BER; main-channel BER and audio.
+5. MER and FIC BER; main-channel BER and audio. **MER done, simulation only.** BER not started.
 6. Airspy support in the recorder (the analysis already accepts 3 MS/s, 12-bit).
 
 ## Validation status

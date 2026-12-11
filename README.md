@@ -65,4 +65,6 @@ Pi's hotspot and open `http://10.42.0.1:8080` (the usual address of a NetworkMan
 - `sfnprobe/tiles.py` map tiles stored on the probe
 - `sfnprobe/solver.py` transmitter timing offsets from a whole drive
 - `sfnprobe/simulate.py` simulated drives with a known answer
+- `sfnprobe/check.py` self-check for a newly set-up probe
+- `deploy/` Pi install script, service, hotspot script and first-evening checklist (all untested)
 - `tests/` recovery of known delays; simulated recording sessions

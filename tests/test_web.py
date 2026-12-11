@@ -204,3 +204,30 @@ def test_solving_a_session_from_the_page(site):
     assert {t["name"] for t in r["transmitters"]} == {"Alpha", "Bravo", "Charlie", "Delta"}
     code, r = site("/api/solve?session=" + name + "&network=test-mux")   # only one site has a position
     assert code == 200 and not r["ok"] and "positions" in r["reason"]
+
+
+def test_export_and_delete(site):
+    import io
+    import zipfile
+    site("/api/networks", NET)
+    site("/api/start", {"mode": "drive", "network": "test-mux"})
+    wait_for(site, lambda s: s["measurements"] >= 2 and s.get("fix"))
+    name = site("/api/status")[1]["path"].rsplit("/", 1)[1]
+    code, err = site(f"/api/sessions/{name}/delete", {})
+    assert code == 400 and "still recording" in err["error"]
+    site("/api/stop", {})
+    listed = site("/api/sessions")[1][0]
+    assert listed["name"] == name and listed["bytes"] > 4_000_000
+    code, blob = site(f"/api/sessions/{name}/export")
+    assert code == 200
+    z = zipfile.ZipFile(io.BytesIO(blob))
+    names = set(z.namelist())
+    assert f"{name}/measurements.csv" in names and f"{name}/gps.jsonl" in names
+    assert not any("iq" in n.split("/") for n in names)             # no raw samples
+    rows = z.read(f"{name}/measurements.csv").decode().splitlines()
+    assert rows[0].startswith("utc,lat,lon") and len(rows) >= 9 and ",Alpha,11,1," in "\n".join(rows)
+    assert len(blob) < 200_000
+    assert site("/api/sessions/..%2F..%2Fetc/delete", {})[0] in (400, 404)
+    assert site("/api/sessions/nothing-here/export")[0] == 400
+    assert site(f"/api/sessions/{name}/delete", {})[1] == {"deleted": name}
+    assert site("/api/sessions")[1] == []

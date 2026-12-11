@@ -72,7 +72,7 @@ def simulate(out_root: str, network, true_offsets_us: dict[str, float],
             if r.get("ok"):
                 for tx in r["transmitters"]:
                     tx["name"] = network.label(tx["comb"], tx["pattern"])
-                rec.update({key: r[key] for key in ("frames", "cfo_hz", "level_dbfs", "snr_db",
+                rec.update({key: r[key] for key in ("frames", "cfo_hz", "level_dbfs", "snr_db", "mer_db",
                                                    "clipped_fraction", "transmitters", "cir_peaks")})
             metrics.append(rec)
     for label, lines in (("index", index), ("gps", fixes), ("metrics", metrics), ("events", [])):

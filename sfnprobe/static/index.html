@@ -43,7 +43,7 @@
   button.act { width:100%; padding:14px; font-size:17px; font-weight:600; border:0; border-radius:10px;
                background:var(--accent); color:#04121f; margin-top:12px; }
   button.act.stop { background:var(--bad); color:#fff; } button.act.ghost { background:var(--line); color:var(--text); }
-  button.small { padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:none; color:var(--text); font-size:14px; }
+  button.small, a.small { padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:none; color:var(--text); font-size:14px; }
   .tx { border:1px solid var(--line); border-radius:8px; padding:8px 10px 12px; margin-top:10px; }
   .msg { margin-top:10px; font-size:14px; } .list div.item { padding:10px 0; border-top:1px solid var(--line); }
   .list div.item:first-child { border-top:0; }
@@ -79,9 +79,10 @@
 
   <div class="card">
     <h2>Signal</h2>
-    <div class="grid">
+    <div class="grid" style="grid-template-columns:repeat(4,1fr)">
       <div class="stat"><b id="level">–</b><span>level, dBFS</span></div>
       <div class="stat"><b id="snr">–</b><span>SNR, dB</span></div>
+      <div class="stat"><b id="mer">–</b><span>MER, dB</span></div>
       <div class="stat"><b id="cfo">–</b><span>offset, Hz</span></div>
     </div>
     <div class="meter"><i id="levelBar" style="width:0"></i></div>
@@ -186,7 +187,7 @@
     <h2>Recorded sessions</h2>
     <label for="solveNet">Work out transmitter timing against</label>
     <select id="solveNet"></select>
-    <div class="dim" style="font-size:12px;margin:6px 0 4px">Tap a session to solve its transmitter timing.</div>
+    <div class="dim" style="font-size:12px;margin:6px 0 4px">The download holds the measurements and GPS track as a spreadsheet file, not the raw samples; those are copied off the probe's disk.</div>
     <div id="sessList" class="list"></div>
   </div>
 </section>
@@ -270,6 +271,7 @@ function render(st) {
   const m = rec ? st.metrics : null, has = m && m.level_dbfs != null;
   $('level').textContent = has ? m.level_dbfs.toFixed(1) : '–';
   $('snr').textContent = has ? m.snr_db.toFixed(0) : '–';
+  $('mer').textContent = has && m.mer_db != null ? m.mer_db.toFixed(1) : '–';
   $('cfo').textContent = has ? String(Math.round(m.cfo_hz) || 0) : '–';
   $('levelBar').style.width = has ? Math.max(0, Math.min(100, (m.level_dbfs + 60) / 60 * 100)) + '%' : '0';
   const clip = has && m.clipped_fraction > 0.001;
@@ -384,9 +386,15 @@ async function loadSessions() {
   $('solveNet').innerHTML = '<option value="">The network each was recorded with</option>' + nets.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name) + '</option>').join('');
   $('solveNet').value = keep;
   $('sessList').innerHTML = list.length ? list.map(s => '<div class="item" data-name="' + esc(s.name) + '"><b>' + esc(s.name) + '</b><div class="dim">' + esc(s.mode) +
-    ' · ' + fmtTime(s.seconds) + ' stored' + (s.network ? ' · ' + esc(s.network) : '') + (s.ended ? '' : ' · in progress, or not closed cleanly') +
-    '</div>' + (s.note ? '<div>' + esc(s.note) + '</div>' : '') + '<div class="timing"></div></div>').join('') : '<div class="dim">None yet</div>';
-  $('sessList').querySelectorAll('.item').forEach(d => d.onclick = () => showTiming(d));
+    ' · ' + fmtTime(s.seconds) + ' stored · ' + fmtBytes(s.bytes) + (s.network ? ' · ' + esc(s.network) : '') + (s.ended ? '' : ' · in progress, or not closed cleanly') +
+    '</div>' + (s.note ? '<div>' + esc(s.note) + '</div>' : '') + '<div class="row" style="margin-top:8px"><button class="small" data-do="timing">Timing</button>' +
+    '<a class="small" style="text-align:center;text-decoration:none" href="/api/sessions/' + encodeURIComponent(s.name) + '/export" download>Download</a>' +
+    '<button class="small" data-do="delete" data-size="' + fmtBytes(s.bytes) + '">Delete</button></div><div class="timing"></div></div>').join('') : '<div class="dim">None yet</div>';
+  $('sessList').querySelectorAll('[data-do=timing]').forEach(b => b.onclick = () => showTiming(b.closest('.item')));
+  $('sessList').querySelectorAll('[data-do=delete]').forEach(b => b.onclick = async () => { const item = b.closest('.item');
+    if (!confirm('Delete ' + item.dataset.name + ' and its ' + b.dataset.size + ' of samples? This cannot be undone.')) return;
+    try { await api('/api/sessions/' + encodeURIComponent(item.dataset.name) + '/delete', {}); loadSessions(); }
+    catch (e) { item.querySelector('.timing').innerHTML = '<div class="bad">' + esc(e.message) + '</div>'; } });
 }
 
 // ---- map ----------------------------------------------------------------
@@ -395,9 +403,9 @@ const rampAt = t => { t = Math.max(0, Math.min(1, t)) * (RAMP.length - 1); const
   const c = k => parseInt(RAMP[i].substr(1 + 2 * k, 2), 16) * (1 - f) + parseInt(RAMP[i + 1].substr(1 + 2 * k, 2), 16) * f;
   return 'rgb(' + Math.round(c(0)) + ',' + Math.round(c(1)) + ',' + Math.round(c(2)) + ')'; };
 let lmap = null, dots = null, mapData = null, fitted = null, tileInfo = null;
-const valueOf = (p, by) => by === 'level' ? p.level : by === 'snr' ? p.snr : by === 'count' ? p.tx.length
+const valueOf = (p, by) => by === 'level' ? p.level : by === 'snr' ? p.snr : by === 'mer' ? p.mer : by === 'count' ? p.tx.length
   : ((p.tx.find(t => t.name === by.slice(3)) || {}).level ?? null);
-const UNITS = {level: 'dBFS', snr: 'dB', count: 'transmitters'};
+const UNITS = {level: 'dBFS', snr: 'dB', mer: 'dB', count: 'transmitters'};
 
 async function openMap() {
   if (!lmap) {
@@ -418,7 +426,7 @@ async function openMap() {
 async function loadTrack() {
   mapData = await api('/api/track?session=' + encodeURIComponent($('mapSess').value));
   const names = [...new Set(mapData.points.flatMap(p => p.tx.map(t => t.name)))].sort(), keep = $('mapBy').value || 'level';
-  $('mapBy').innerHTML = '<option value="level">Signal level</option><option value="snr">SNR</option><option value="count">Transmitters seen</option>' +
+  $('mapBy').innerHTML = '<option value="level">Signal level</option><option value="snr">SNR</option><option value="mer">MER</option><option value="count">Transmitters seen</option>' +
     names.map(n => '<option value="tx:' + esc(n) + '">Level of ' + esc(n) + '</option>').join('');
   $('mapBy').value = keep; if ($('mapBy').selectedIndex < 0) $('mapBy').value = 'level';
   drawMap();
@@ -433,7 +441,7 @@ function drawMap() {
     L.circleMarker([p.lat, p.lon], {radius: 7, color: '#0e3d7e', weight: 1, opacity: .7,
       fillColor: v == null ? '#b9c0c8' : rampAt((v - lo) / (hi - lo)), fillOpacity: .95})
      .bindPopup('<b>' + esc((p.t || '').slice(11, 19)) + '</b> · level ' + (p.level ?? NaN).toFixed(1) + ' dBFS · SNR ' + (p.snr ?? NaN).toFixed(0) +
-       ' dB' + (p.speed != null ? ' · ' + (p.speed * 2.237).toFixed(0) + ' mph' : '') + '<table>' + p.tx.map(t => '<tr><td>' + esc(t.name) +
+       ' dB' + (p.mer != null ? ' · MER ' + p.mer.toFixed(1) + ' dB' : '') + (p.speed != null ? ' · ' + (p.speed * 2.237).toFixed(0) + ' mph' : '') + '<table>' + p.tx.map(t => '<tr><td>' + esc(t.name) +
        '</td><td>' + (t.delay >= 0 ? '+' : '') + t.delay.toFixed(2) + ' µs</td><td>' + t.rel.toFixed(1) + ' dB</td></tr>').join('') + '</table>').addTo(dots); });
   mapData.markers.forEach(m => L.circleMarker([m.lat, m.lon], {radius: 5, color: '#191919', weight: 2, fillColor: '#ffffff', fillOpacity: 1})
     .bindTooltip(esc(m.text || 'marker')).addTo(dots));

@@ -92,6 +92,26 @@ def _refine(k: np.ndarray, h: np.ndarray, tau0: float) -> tuple[float, complex]:
     return float(best), complex(_amp(k, h, best)[0])
 
 
+def _frame_mer(x: np.ndarray, w0: int) -> tuple[float, float]:
+    """Signal and error power of one frame's data symbols.
+
+    DAB carries data as the phase change between consecutive symbols, so the
+    error is measured on that change (differential MER). Each change involves
+    two noisy symbols, so in plain noise this reads about 3 dB below the
+    in-band SNR, which is 1.7 dB below the wideband figure reported as SNR.
+    """
+    idx = w0 + dab.NSYM * np.arange(dab.NSYMBOLS)[:, None] + np.arange(dab.NFFT)[None, :]
+    sym = np.fft.fft(x[idx], axis=1)[:, dab.BINS]
+    d = sym[1:] * np.conj(sym[:-1])
+    d = d * np.exp(-0.25j * np.angle(-np.sum(d ** 4)))       # common rotation left by frequency error
+    # Each carrier has its own strength, and counts in proportion to it, much
+    # as a receiver's decoder trusts strong carriers more. Test sets that give
+    # every carrier equal weight will read lower where carriers are in a null.
+    a = np.mean(np.abs(d), axis=0)
+    ideal = (np.sign(d.real) + 1j * np.sign(d.imag)) * (a / np.sqrt(2))
+    return float(np.sum(a ** 2) * len(d)), float(np.sum(np.abs(d - ideal) ** 2))
+
+
 def _block_energy(xn: np.ndarray) -> np.ndarray:
     """Null-symbol energy per [block, comb], summed over quadrants and carrier pairs."""
     return (np.abs(xn) ** 2).reshape(4, 8, dab.N_COMBS, 2).sum(axis=(0, 3))
@@ -197,6 +217,7 @@ def analyse(x: np.ndarray, clipped: float | None = None, max_int_cfo: int = 4,
     cir_acc = np.zeros(M)
     frames_used = 0
     sig_pow = []
+    mer_sig = mer_err = 0.0
     prs_h, nulls, noise_bins = {}, {}, {}
     prev = None
     for idx, g in enumerate(starts):
@@ -214,7 +235,18 @@ def analyse(x: np.ndarray, clipped: float | None = None, max_int_cfo: int = 4,
         sig_pow.append(float(np.mean(np.abs(seg) ** 2)))
         h = np.fft.fft(seg)[dab.BINS] * np.conj(_PRS_C)
         prs_h[idx] = h
-        cir_acc += np.abs(_profile(dab.CARRIERS, h * _WIN, _WIN.sum())) ** 2
+        prof = np.abs(_profile(dab.CARRIERS, h * _WIN, _WIN.sum())) ** 2
+        cir_acc += prof
+
+        # MER as a receiver would see it: start each symbol just before the
+        # earliest significant arrival, so everything inside the guard
+        # interval after it is harmless and anything beyond it is not
+        strong = np.nonzero(prof > prof.max() * 10 ** -1.5)[0] / OS
+        early = float(np.min(np.where(strong > dab.NFFT - 300, strong - dab.NFFT, strong)))
+        wm = w0 + int(round(early)) - 16
+        if wm >= 0 and wm + dab.NSYMBOLS * dab.NSYM <= len(x):
+            s_pow, e_pow = _frame_mer(x, wm)
+            mer_sig, mer_err = mer_sig + s_pow, mer_err + e_pow
 
         wn = ns - dab.NGUARD - dab.NFFT - ADV
         xn = np.fft.fft(x[wn:wn + dab.NFFT])[dab.BINS]
@@ -342,6 +374,7 @@ def analyse(x: np.ndarray, clipped: float | None = None, max_int_cfo: int = 4,
         "cfo_hz": f_frac + best_m * dab.FS / dab.NFFT,
         "level_dbfs": 10 * np.log10(p_total),
         "snr_db": 10 * np.log10(max(p_total - noise_td, 1e-30) / max(noise_td, 1e-30)),
+        "mer_db": 10 * np.log10(mer_sig / mer_err) if mer_err > 0 else None,
         "clipped_fraction": clipped,
         "transmitters": txs,
         "cir_peaks": peaks,

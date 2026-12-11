@@ -9,9 +9,12 @@ join the hotspot can use it.
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
+import zipfile
 import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -236,19 +239,59 @@ class App:
             except (OSError, ValueError):
                 continue
             fs = info["source"]["sample_rate"]
-            out.append({"name": name, "started": info["started"], "ended": info["ended"],
+            iq = os.path.join(self.out_root, name, "iq")
+            size = sum(e.stat().st_size for e in os.scandir(iq)) if os.path.isdir(iq) else 0
+            out.append({"name": name, "started": info["started"], "ended": info["ended"], "bytes": size,
                         "mode": info["mode"], "note": info.get("note", ""),
                         "network": (info.get("network") or {}).get("name"),
                         "seconds": info["counts"]["stored"] / fs})
         return out
 
 
+    def _session_path(self, name: str) -> str:
+        if not re.fullmatch(r"[0-9A-Za-z-]+", name):
+            raise BadRequest("bad session name")
+        path = os.path.join(self.out_root, name)
+        if not os.path.exists(os.path.join(path, "session.json")):
+            raise BadRequest("no such session")
+        return path
+
+    def export(self, name: str) -> bytes:
+        """Everything about a session except the raw samples, as a zip."""
+        path = self._session_path(name)
+        table = io.StringIO()
+        out = csv.writer(table)
+        out.writerow(["utc", "lat", "lon", "speed_mps", "gain", "level_dbfs", "snr_db", "mer_db", "clipped_fraction",
+                      "site", "main_id", "sub_id", "delay_us", "relative_db", "site_level_dbfs", "ambiguity_settled_by"])
+        for m in _jsonl(os.path.join(path, "metrics.jsonl")):
+            head = [m.get(k, "") for k in ("utc", "lat", "lon", "speed", "gain", "level_dbfs", "snr_db", "mer_db", "clipped_fraction")]
+            for t in m.get("transmitters") or [{}]:
+                out.writerow(head + [t.get(k, "") for k in ("name", "pattern", "comb", "delay_us", "rel_db",
+                                                              "level_dbfs", "resolved_by")])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(f"{name}/measurements.csv", table.getvalue())
+            for part in ("session.json", "gps.jsonl", "metrics.jsonl", "events.jsonl", "index.jsonl"):
+                full = os.path.join(path, part)
+                if os.path.exists(full):
+                    z.write(full, f"{name}/{part}")
+        return buf.getvalue()
+
+    def delete_session(self, name: str) -> dict:
+        """Remove a session and its samples for good."""
+        path = self._session_path(name)
+        rec = self.recorder
+        if rec and rec.state == "recording" and rec.path and os.path.samefile(rec.path, path):
+            raise BadRequest("that session is still recording")
+        shutil.rmtree(path)
+        return {"deleted": name}
+
     # ---- map ---------------------------------------------------------------
 
     @staticmethod
     def _point(m: dict) -> dict:
         return {"t": m.get("utc"), "lat": m["lat"], "lon": m["lon"], "speed": m.get("speed"),
-                "level": m.get("level_dbfs"), "snr": m.get("snr_db"), "gain": m.get("gain"),
+                "level": m.get("level_dbfs"), "snr": m.get("snr_db"), "mer": m.get("mer_db"), "gain": m.get("gain"),
                 "tx": [{"name": t.get("name") or f"{t['pattern']}/{t['comb']}", "known": bool(t.get("name")),
                         "delay": t["delay_us"], "rel": t["rel_db"], "level": t["level_dbfs"]}
                        for t in m.get("transmitters", [])]}
@@ -370,9 +413,12 @@ def make_handler(app: App):
         def log_message(self, *args):
             pass
 
-        def _send(self, code: int, body: bytes, kind: str = "application/json", cache: bool = False):
+        def _send(self, code: int, body: bytes, kind: str = "application/json", cache: bool = False,
+                  filename: str | None = None):
             self.send_response(code)
             self.send_header("Content-Type", kind)
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
             self.end_headers()
@@ -430,6 +476,12 @@ def make_handler(app: App):
                     return self._json(network.CHANNELS)
                 if method == "GET" and path == "/api/sessions":
                     return self._json(app.sessions())
+                m = re.fullmatch(r"/api/sessions/([^/]+)/(export|delete)", path)
+                if m and method == "GET" and m.group(2) == "export":
+                    name = unquote(m.group(1))
+                    return self._send(200, app.export(name), "application/zip", filename=name + ".zip")
+                if m and method == "POST" and m.group(2) == "delete":
+                    return self._json(app.delete_session(unquote(m.group(1))))
                 if path.startswith("/api/networks/"):
                     net_id = path.rsplit("/", 1)[1]
                     if method == "GET":

@@ -80,3 +80,22 @@ def test_echo_does_not_move_the_direct_path():
            Tx(comb=7, pattern=3, delay_us=-12.5, gain_db=-2.0)]
     r = analyse(synth(net, nframes=10, snr_db=25))
     _check(r, net, tol_us=0.25)
+
+
+@pytest.mark.parametrize("snr", [30, 20, 12])
+def test_mer_tracks_noise(snr):
+    """In plain noise, differential MER sits about 1.7 dB under the wideband SNR."""
+    one = analyse(synth([Tx(1, 11)], nframes=6, snr_db=snr))
+    sfn = analyse(synth(NETWORK[:3], nframes=6, snr_db=snr))
+    assert abs(one["mer_db"] - (snr - 1.7)) < 0.7
+    # with several transmitters some carriers are stronger than others, and the
+    # figure leans towards the strong ones, so it reads a little higher
+    assert snr - 2.5 < sfn["mer_db"] < snr + 2.5
+
+
+def test_mer_shows_a_transmitter_outside_the_guard_interval():
+    def mer(delay_us):
+        return analyse(synth([Tx(1, 11), Tx(2, 11, delay_us, -3.0)], nframes=6, snr_db=35))["mer_db"]
+    assert mer(100.0) > 30 and mer(200.0) > 30            # inside the 246 us guard interval: harmless
+    assert mer(300.0) < 20 and mer(450.0) < 12            # outside it: interference
+    assert analyse(synth([Tx(1, 11), Tx(2, 11, -200.0, -3.0)], nframes=6, snr_db=35))["mer_db"] > 30

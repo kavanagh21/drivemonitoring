@@ -1,0 +1,18 @@
+[Unit]
+Description=DAB SFN probe: recorder and phone page
+After=network.target gpsd.service
+Wants=gpsd.service
+
+[Service]
+User=@USER@
+WorkingDirectory=@REPO@
+EnvironmentFile=/etc/default/sfnprobe
+ExecStart=/usr/bin/python3 -m sfnprobe serve --source ${SFNPROBE_SOURCE} --gps ${SFNPROBE_GPS} --out ${SFNPROBE_SESSIONS} --networks ${SFNPROBE_NETWORKS} --port ${SFNPROBE_PORT}
+# allow port 80 without running as root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=3
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

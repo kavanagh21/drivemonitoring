@@ -326,7 +326,7 @@ class Recorder:
         if r.get("ok"):
             for t in r["transmitters"]:
                 t["name"] = self.network.label(t["comb"], t["pattern"]) if self.network else None
-            rec.update({k: r[k] for k in ("frames", "cfo_hz", "level_dbfs", "snr_db",
+            rec.update({k: r[k] for k in ("frames", "cfo_hz", "level_dbfs", "snr_db", "mer_db",
                                           "clipped_fraction", "transmitters", "cir_peaks")})
         else:
             rec["no_signal"] = r.get("reason")
