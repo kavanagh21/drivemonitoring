@@ -35,11 +35,20 @@ Every result so far is from signals this project generated itself.
 
 ## Hardware
 
-- Raspberry Pi 4: arrived. OS to use: Raspberry Pi OS Lite, 64-bit, current
-  (Trixie) release.
-- Still to arrive or not yet confirmed: the receiver (RTL-SDR first, an Airspy
-  Mini later), a VK-162 USB GPS puck, a magnetic-mount Band III whip with an
-  SMB to SMA adapter, an FM band-stop filter, SMA attenuators, a USB SSD.
+Arrived (11 December 2026):
+
+- Raspberry Pi 4. OS to use: Raspberry Pi OS Lite, 64-bit, current (Trixie)
+  release.
+- USB SSD.
+- USB GPS.
+- A USB extension lead, meant for holding the receiver dongle away from the Pi.
+- An Okzu C2020 power bank (believed to be 20,000 mAh; specification not found).
+
+Not yet arrived, or not confirmed: the receiver (RTL-SDR first, an Airspy Mini
+later), a magnetic-mount Band III whip with an SMB to SMA adapter, an FM
+band-stop filter, SMA attenuators.
+
+So the GPS and SSD steps below can be done now; the receiver steps cannot.
 
 ## What to do first, in this order
 
@@ -57,10 +66,21 @@ commands.
    slower than 80 seconds.
 5. Set up the hotspot with `deploy/hotspot.sh` and confirm a phone can join and
    reach `http://10.42.0.1`.
-6. When the receiver arrives: `rtl_test -t`, then the self-check with
+6. GPS (here now): `cgps -s` with the puck at a window or outside, then the
+   self-check with `--gps gpsd`. Then run the page with `SFNPROBE_SOURCE=synth`
+   and `SFNPROBE_GPS=gpsd` and confirm the live view and map show the real
+   position.
+7. SSD (here now): find out how it is formatted. If it needs reformatting to
+   ext4, that erases it, so ask Dean first. Mount it by UUID in `/etc/fstab`
+   with `nofail`, point `SFNPROBE_SESSIONS` at a folder on it, and run the
+   self-check to get its write speed. Try both a USB 3 and a USB 2 port, and
+   see whether the hotspot stays usable with the drive on USB 3.
+8. Power bank (here now): run the Pi from it and check `vcgencmd get_throttled`
+   reports `0x0`; see whether its output drops when its charger is plugged in
+   or removed.
+9. When the receiver arrives: `rtl_test -t`, then the self-check with
    `--source rtlsdr --channel <block>`, then a 20-second recording from the
    command line, then the page.
-7. When the GPS arrives: `cgps -s`, then the self-check with `--gps gpsd`.
 
 ## What is most likely to be wrong
 
