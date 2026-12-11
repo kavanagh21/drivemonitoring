@@ -18,24 +18,29 @@ def fake_rtl_sdr(tmp_path, monkeypatch):
     """Put a program called rtl_sdr on the path that plays a generated capture.
 
     It logs the arguments it was given, honours -n, and otherwise repeats the
-    capture for ever, as a receiver would.
+    capture for ever at the real sample rate, as a receiver would.
     """
     capture = tmp_path / "capture.cu8"
     iqfile.to_cu8(synth(TXS, nframes=10, snr_db=25, start=0)).tofile(capture)
     tool = tmp_path / "bin" / "rtl_sdr"
     tool.parent.mkdir()
     tool.write_text(f"""#!/usr/bin/env python3
-import sys
+import sys, time
 args = sys.argv[1:]
 open({str(tmp_path / "args.log")!r}, "a").write(" ".join(args) + "\\n")
 data = open({str(capture)!r}, "rb").read()
-limit = 2 * int(args[args.index("-n") + 1]) if "-n" in args else None
-sent = 0
+out = sys.stdout.buffer
 try:
-    while limit is None or sent < limit:
-        part = data if limit is None else data[:limit - sent]
-        sys.stdout.buffer.write(part)
-        sent += len(part)
+    if "-n" in args:
+        out.write(data[:2 * int(args[args.index("-n") + 1])])
+    else:
+        step, sent, t0 = 409600, 0, time.monotonic()        # a tenth of a second at a time, in real time
+        while True:
+            start = sent % len(data)
+            out.write((data + data)[start:start + step])
+            out.flush()
+            sent += step
+            time.sleep(max(0.0, t0 + sent / 4096000 - time.monotonic()))
 except BrokenPipeError:
     pass
 """)
